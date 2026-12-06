@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AlfredBrain } from '../src/ai/alfredBrain.js';
+import type { HostNotifier } from '../src/notifications/notifier.js';
 import type { RepullApi } from '../src/repull/client.js';
 import { MessageHandler } from '../src/services/messageHandler.js';
-import { TwilioSmsNotifier } from '../src/sms/twilioClient.js';
 import { StateStore } from '../src/store/stateStore.js';
 import type { AlfredDecision, RepullMessage } from '../src/types.js';
 
@@ -32,17 +32,12 @@ function createMocks(decision: AlfredDecision, messages: RepullMessage[]) {
     evaluate: vi.fn().mockResolvedValue(decision),
   };
 
-  const sms = new TwilioSmsNotifier({
-    accountSid: '',
-    authToken: '',
-    fromNumber: '',
-    hostPhoneNumber: '+15551112222',
-    enabled: false,
-  });
-  const sendToHost = vi.spyOn(sms, 'sendToHost').mockResolvedValue();
+  const notifyEscalation = vi.fn().mockResolvedValue(undefined);
+  const notifyAlert = vi.fn().mockResolvedValue(undefined);
+  const notifier: HostNotifier = { notifyEscalation, notifyAlert };
   const store = new StateStore(null);
 
-  return { repull, sendMessage, brain, sms, sendToHost, store };
+  return { repull, sendMessage, brain, notifier, notifyEscalation, notifyAlert, store };
 }
 
 describe('MessageHandler', () => {
@@ -70,7 +65,7 @@ describe('MessageHandler', () => {
     const handler = new MessageHandler({
       repull: mocks.repull,
       brain: mocks.brain,
-      sms: mocks.sms,
+      notifier: mocks.notifier,
       store: mocks.store,
       defaultMode: 'hybrid',
       autoSendConfidence: 0.85,
@@ -86,7 +81,7 @@ describe('MessageHandler', () => {
 
     expect(result.outcome).toBe('auto_sent');
     expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
-    expect(mocks.sendToHost).not.toHaveBeenCalled();
+    expect(mocks.notifyEscalation).not.toHaveBeenCalled();
 
     // Deduplicates repeated eventId
     const dup = await handler.handleRepullEvent({
@@ -97,7 +92,7 @@ describe('MessageHandler', () => {
     expect(dup.outcome).toBe('ignored_duplicate_event');
   });
 
-  it('escalates sensitive requests via SMS and sends when host replies YES', async () => {
+  it('escalates sensitive requests and sends when approved via ntfy action or SMS', async () => {
     const mocks = createMocks(
       {
         action: 'escalate',
@@ -112,7 +107,7 @@ describe('MessageHandler', () => {
     const handler = new MessageHandler({
       repull: mocks.repull,
       brain: mocks.brain,
-      sms: mocks.sms,
+      notifier: mocks.notifier,
       store: mocks.store,
       defaultMode: 'hybrid',
       autoSendConfidence: 0.85,
@@ -129,16 +124,18 @@ describe('MessageHandler', () => {
     expect(result.outcome).toBe('escalated');
     expect(result.approval?.id).toBe('1');
     expect(mocks.sendMessage).not.toHaveBeenCalled();
-    expect(mocks.sendToHost).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyEscalation).toHaveBeenCalledTimes(1);
 
-    // Host replies YES 1 via Twilio SMS
-    const smsReply = await handler.handleHostSms('YES 1');
-    expect(smsReply).toContain('Sent reply #1');
+    // Host taps "Approve & Send" in ntfy
+    const approved = await handler.approveById('1', true);
+    expect(approved.ok).toBe(true);
+    expect(approved.message).toContain('Sent reply #1');
     expect(mocks.sendMessage).toHaveBeenCalledWith(
       'conv_1',
       'Hi Maya, let me check with our cleaner and get right back to you on a 12pm check-in!',
       'alfred-approved-1',
     );
+    expect(mocks.notifyAlert).toHaveBeenCalledTimes(1);
   });
 
   it('blocks auto-send when draft contains a URL (Airbnb content policy guardrail)', async () => {
@@ -156,7 +153,7 @@ describe('MessageHandler', () => {
     const handler = new MessageHandler({
       repull: mocks.repull,
       brain: mocks.brain,
-      sms: mocks.sms,
+      notifier: mocks.notifier,
       store: mocks.store,
       defaultMode: 'hybrid',
       autoSendConfidence: 0.85,
@@ -190,7 +187,7 @@ describe('MessageHandler', () => {
     const handler = new MessageHandler({
       repull: mocks.repull,
       brain: mocks.brain,
-      sms: mocks.sms,
+      notifier: mocks.notifier,
       store: mocks.store,
       defaultMode: 'hybrid',
       autoSendConfidence: 0.85,

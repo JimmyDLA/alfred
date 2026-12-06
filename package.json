@@ -1,7 +1,7 @@
 {
   "name": "alfred",
   "version": "0.1.0",
-  "description": "Alfred — AI Airbnb guest-messaging butler powered by Repull, Gemini, and Twilio SMS",
+  "description": "Alfred — AI Airbnb guest-messaging butler powered by Repull, Gemini, and ntfy",
   "type": "module",
   "main": "dist/index.js",
   "scripts": {
@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "ntfy:test": "tsx src/scripts/testNtfy.ts",
     "repull:connect": "tsx src/scripts/setupRepull.ts connect",
     "repull:webhook": "tsx src/scripts/setupRepull.ts webhook"
   },

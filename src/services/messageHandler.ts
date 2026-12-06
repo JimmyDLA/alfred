@@ -1,6 +1,7 @@
 import { findAirbnbContentViolations, type AlfredBrain } from '../ai/alfredBrain.js';
+import type { HostNotifier } from '../notifications/notifier.js';
 import { normalizeMessage, type RepullApi } from '../repull/client.js';
-import { parseHostSmsCommand, type SmsNotifier } from '../sms/twilioClient.js';
+import { parseHostSmsCommand } from '../sms/twilioClient.js';
 import type { StateStore } from '../store/stateStore.js';
 import type {
   AlfredDecision,
@@ -14,7 +15,7 @@ import type {
 export interface MessageHandlerDeps {
   repull: RepullApi;
   brain: AlfredBrain;
-  sms: SmsNotifier;
+  notifier: HostNotifier;
   store: StateStore;
   defaultMode: AlfredMode;
   autoSendConfidence: number;
@@ -35,6 +36,12 @@ export interface HandleWebhookResult {
   approval?: PendingApproval;
 }
 
+export interface ApprovalActionResult {
+  ok: boolean;
+  message: string;
+  approval?: PendingApproval;
+}
+
 export class MessageHandler {
   private readonly deps: MessageHandlerDeps;
 
@@ -44,6 +51,10 @@ export class MessageHandler {
 
   getCurrentMode(): AlfredMode {
     return this.deps.store.getModeOverride() ?? this.deps.defaultMode;
+  }
+
+  setMode(mode: AlfredMode): void {
+    this.deps.store.setModeOverride(mode);
   }
 
   async handleRepullEvent(envelope: RepullWebhookEnvelope): Promise<HandleWebhookResult> {
@@ -56,9 +67,11 @@ export class MessageHandler {
       if (status === 'failed') {
         const conversationId = String(envelope.data.conversationId ?? 'unknown');
         const reason = String(envelope.data.statusReason ?? 'Unknown delivery error');
-        await this.deps.sms.sendToHost(
-          `[Alfred Alert] A message failed to deliver on conversation ${conversationId}. Reason: ${reason}. Please check Airbnb.`,
-        );
+        await this.deps.notifier.notifyAlert({
+          title: 'Alfred Delivery Alert',
+          message: `A message failed to deliver on conversation ${conversationId}. Reason: ${reason}. Please check Airbnb.`,
+          priority: 'high',
+        });
         this.deps.store.markEventProcessed(envelope.eventId);
         return { outcome: 'delivery_failure_alerted' };
       }
@@ -144,7 +157,7 @@ export class MessageHandler {
 
   /**
    * Runs Alfred's Gemini evaluation + deterministic guardrails and either auto-sends
-   * or escalates via SMS. Also usable by the local simulation route.
+   * or escalates via the configured host notifier (ntfy / Twilio / console).
    */
   async evaluateAndDispatch(input: {
     conversationId: string;
@@ -195,8 +208,7 @@ export class MessageHandler {
       category: decision.category,
     });
 
-    const smsBody = this.deps.sms.formatEscalationSms(approval, mode);
-    await this.deps.sms.sendToHost(smsBody);
+    await this.deps.notifier.notifyEscalation(approval, mode);
 
     console.log(
       `[Alfred] Escalated conversation ${input.conversationId} as approval #${approval.id} (${decision.category}: ${decision.reason})`,
@@ -244,6 +256,124 @@ export class MessageHandler {
     return decision;
   }
 
+  async approveById(approvalId?: string, notifyConfirmation = false): Promise<ApprovalActionResult> {
+    const approval = approvalId
+      ? this.deps.store.getApproval(approvalId)
+      : this.deps.store.getLatestPendingApproval();
+
+    if (!approval) {
+      return {
+        ok: false,
+        message: approvalId ? `No approval found with ID #${approvalId}.` : 'No pending approvals right now.',
+      };
+    }
+    if (approval.status !== 'pending') {
+      return {
+        ok: false,
+        approval,
+        message: `Approval #${approval.id} is already marked as ${approval.status}.`,
+      };
+    }
+
+    return this.sendApprovedText(approval, approval.draftReply, notifyConfirmation);
+  }
+
+  async editAndSendById(
+    approvalId: string | undefined,
+    customMessage: string,
+    notifyConfirmation = false,
+  ): Promise<ApprovalActionResult> {
+    const approval = approvalId
+      ? this.deps.store.getApproval(approvalId)
+      : this.deps.store.getLatestPendingApproval();
+
+    if (!approval) {
+      return {
+        ok: false,
+        message: approvalId ? `No approval found with ID #${approvalId}.` : 'No pending approvals right now.',
+      };
+    }
+    if (approval.status !== 'pending') {
+      return {
+        ok: false,
+        approval,
+        message: `Approval #${approval.id} is already marked as ${approval.status}.`,
+      };
+    }
+    if (!customMessage.trim()) {
+      return {
+        ok: false,
+        approval,
+        message: 'Reply text cannot be empty.',
+      };
+    }
+
+    return this.sendApprovedText(approval, customMessage.trim(), notifyConfirmation);
+  }
+
+  async skipById(approvalId?: string, notifyConfirmation = false): Promise<ApprovalActionResult> {
+    const approval = approvalId
+      ? this.deps.store.getApproval(approvalId)
+      : this.deps.store.getLatestPendingApproval();
+
+    if (!approval) {
+      return {
+        ok: false,
+        message: approvalId ? `No approval found with ID #${approvalId}.` : 'No pending approvals right now.',
+      };
+    }
+    if (approval.status !== 'pending') {
+      return {
+        ok: false,
+        approval,
+        message: `Approval #${approval.id} is already marked as ${approval.status}.`,
+      };
+    }
+
+    this.deps.store.updateApprovalStatus(approval.id, 'skipped');
+    const message = `Skipped #${approval.id} (${approval.guestName}). Nothing was sent to the guest.`;
+    if (notifyConfirmation) {
+      await this.deps.notifier.notifyAlert({
+        title: `Alfred #${approval.id} Skipped`,
+        message,
+        priority: 'low',
+      });
+    }
+    return { ok: true, approval, message };
+  }
+
+  private async sendApprovedText(
+    approval: PendingApproval,
+    textToSend: string,
+    notifyConfirmation: boolean,
+  ): Promise<ApprovalActionResult> {
+    const violations = findAirbnbContentViolations(textToSend);
+    if (violations.length > 0) {
+      return {
+        ok: false,
+        approval,
+        message: `Cannot send #${approval.id}: message ${violations.join(', ')}. Airbnb blocks phone numbers, emails, and URLs.`,
+      };
+    }
+
+    await this.deps.repull.sendMessage(
+      approval.conversationId,
+      textToSend,
+      `alfred-approved-${approval.id}`,
+    );
+    this.deps.store.updateApprovalStatus(approval.id, 'sent');
+
+    const message = `Sent reply #${approval.id} to ${approval.guestName}!`;
+    if (notifyConfirmation) {
+      await this.deps.notifier.notifyAlert({
+        title: `Alfred #${approval.id} Sent`,
+        message,
+        priority: 'low',
+      });
+    }
+    return { ok: true, approval, message };
+  }
+
   async handleHostSms(body: string): Promise<string> {
     const cmd = parseHostSmsCommand(body);
 
@@ -254,7 +384,7 @@ export class MessageHandler {
     }
 
     if (cmd.type === 'set_mode') {
-      this.deps.store.setModeOverride(cmd.mode);
+      this.setMode(cmd.mode);
       return `Alfred mode updated to ${cmd.mode.toUpperCase()}.`;
     }
 
@@ -262,39 +392,18 @@ export class MessageHandler {
       return 'Alfred commands: YES [#] | EDIT [#]: <reply> | NO [#] | STATUS | MODE HYBRID | MODE COPILOT';
     }
 
-    const approval = cmd.approvalId
-      ? this.deps.store.getApproval(cmd.approvalId)
-      : this.deps.store.getLatestPendingApproval();
-
-    if (!approval) {
-      return cmd.approvalId
-        ? `No approval found with ID #${cmd.approvalId}.`
-        : 'No pending approvals right now.';
-    }
-
-    if (approval.status !== 'pending') {
-      return `Approval #${approval.id} is already marked as ${approval.status}.`;
-    }
-
     if (cmd.type === 'skip') {
-      this.deps.store.updateApprovalStatus(approval.id, 'skipped');
-      return `Skipped #${approval.id} (${approval.guestName}). Nothing was sent to the guest.`;
+      const result = await this.skipById(cmd.approvalId);
+      return result.message;
     }
 
-    const textToSend = cmd.type === 'edit' ? cmd.message : approval.draftReply;
-    const violations = findAirbnbContentViolations(textToSend);
-    if (violations.length > 0) {
-      return `Cannot send #${approval.id}: message ${violations.join(', ')}. Airbnb blocks phone numbers, emails, and URLs. Reply with EDIT ${approval.id}: <revised text>.`;
+    if (cmd.type === 'edit') {
+      const result = await this.editAndSendById(cmd.approvalId, cmd.message);
+      return result.message;
     }
 
-    await this.deps.repull.sendMessage(
-      approval.conversationId,
-      textToSend,
-      `alfred-approved-${approval.id}`,
-    );
-    this.deps.store.updateApprovalStatus(approval.id, 'sent');
-
-    return `Sent reply #${approval.id} to ${approval.guestName}!`;
+    const result = await this.approveById(cmd.approvalId);
+    return result.message;
   }
 }
 
