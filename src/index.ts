@@ -37,7 +37,7 @@ const handler = new MessageHandler({
   defaultMode: config.alfredMode,
   autoSendConfidence: config.autoSendConfidence,
   hostName: config.hostName,
-  getGuidebook: () => loadGuidebook(config.guidebookPath),
+  getGuidebook: () => loadGuidebook(config.guidebookPath, config.guidebookBase64),
 });
 
 const app = createApp({ config, handler, sms, store });
@@ -48,8 +48,14 @@ const server = app.listen(config.port, () => {
     config.twilio.enabled ? 'twilio' : null,
   ].filter(Boolean);
 
+  const guidebookSource = config.guidebookBase64.trim()
+    ? 'env:GUIDEBOOK_BASE64'
+    : config.guidebookPath;
+  // Validate guidebook availability immediately at startup so deploy logs surface misconfigurations early
+  loadGuidebook(config.guidebookPath, config.guidebookBase64);
+
   console.log(
-    `[Alfred] Listening on port ${config.port} | mode=${handler.getCurrentMode()} | model=${config.gemini.model} | notify=${channels.join('+') || 'console-dry-run'}`,
+    `[Alfred] Listening on port ${config.port} | mode=${handler.getCurrentMode()} | model=${config.gemini.model} | notify=${channels.join('+') || 'console-dry-run'} | guidebook=${guidebookSource}`,
   );
   if (config.repull.allowUnsignedWebhooks) {
     console.warn(

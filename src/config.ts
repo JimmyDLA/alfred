@@ -15,6 +15,7 @@ const envSchema = z.object({
   ALFRED_MODE: z.enum(['hybrid', 'copilot']).default('hybrid'),
   ALFRED_AUTO_SEND_CONFIDENCE: z.coerce.number().min(0).max(1).default(0.85),
   GUIDEBOOK_PATH: z.string().default('./config/guidebook.md'),
+  GUIDEBOOK_BASE64: z.string().default(''),
   STATE_FILE_PATH: z.string().default('./data/state.json'),
   HOST_NAME: z.string().default('Your Host'),
 
@@ -43,6 +44,7 @@ export interface AppConfig {
   alfredMode: AlfredMode;
   autoSendConfidence: number;
   guidebookPath: string;
+  guidebookBase64: string;
   stateFilePath: string;
   hostName: string;
   actionSigningSecret: string;
@@ -95,6 +97,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     alfredMode: parsed.ALFRED_MODE,
     autoSendConfidence: parsed.ALFRED_AUTO_SEND_CONFIDENCE,
     guidebookPath: parsed.GUIDEBOOK_PATH,
+    guidebookBase64: parsed.GUIDEBOOK_BASE64,
     stateFilePath: parsed.STATE_FILE_PATH,
     hostName: parsed.HOST_NAME,
     actionSigningSecret,
@@ -126,7 +129,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   };
 }
 
-export function loadGuidebook(guidebookPath: string): string {
+export function loadGuidebook(guidebookPath: string, guidebookBase64?: string): string {
+  const encoded = guidebookBase64?.trim();
+  if (encoded) {
+    const decoded = Buffer.from(encoded, 'base64').toString('utf8').trim();
+    if (decoded) {
+      return decoded;
+    }
+  }
+
   const resolved = path.resolve(guidebookPath);
   if (fs.existsSync(resolved)) {
     return fs.readFileSync(resolved, 'utf8');
@@ -135,7 +146,7 @@ export function loadGuidebook(guidebookPath: string): string {
   const fallback = path.resolve('./config/guidebook.example.md');
   if (fs.existsSync(fallback)) {
     console.warn(
-      `[Alfred] Guidebook not found at ${resolved}; falling back to ${fallback}. Copy guidebook.example.md to config/guidebook.md and customize it.`,
+      `[Alfred] Guidebook not found at ${resolved}; falling back to ${fallback}. Set GUIDEBOOK_BASE64 or mount config/guidebook.md for production.`,
     );
     return fs.readFileSync(fallback, 'utf8');
   }
