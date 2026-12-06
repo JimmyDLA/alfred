@@ -36,10 +36,18 @@ function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function asId(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 function normalizeSenderRole(raw: Record<string, unknown>): RepullMessage['senderRole'] {
+  const fromObj = raw.from && typeof raw.from === 'object' ? (raw.from as Record<string, unknown>) : undefined;
   const roleCandidate = (
     asString(raw.senderRole) ??
     asString(raw.senderType) ??
+    asString(fromObj?.type) ??
     asString(raw.role) ??
     asString(raw.direction) ??
     ''
@@ -68,9 +76,10 @@ export function normalizeMessage(
   raw: Record<string, unknown>,
   fallbackConversationId: string,
 ): RepullMessage {
+  const fromObj = raw.from && typeof raw.from === 'object' ? (raw.from as Record<string, unknown>) : undefined;
   const id =
-    asString(raw.id) ??
-    asString(raw.messageId) ??
+    asId(raw.id) ??
+    asId(raw.messageId) ??
     `${fallbackConversationId}-${Date.now()}`;
   const body =
     asString(raw.message) ??
@@ -81,9 +90,9 @@ export function normalizeMessage(
 
   return {
     id,
-    conversationId: asString(raw.conversationId) ?? fallbackConversationId,
+    conversationId: asId(raw.conversationId) ?? asId(raw.threadId) ?? fallbackConversationId,
     senderRole: normalizeSenderRole(raw),
-    senderName: asString(raw.senderName) ?? asString(raw.authorName),
+    senderName: asString(raw.senderName) ?? asString(fromObj?.name) ?? asString(raw.authorName),
     body,
     createdAt:
       asString(raw.createdAt) ??
@@ -153,10 +162,10 @@ export class RepullClient implements RepullApi {
       const listingObj = record.listing as Record<string, unknown> | undefined;
 
       return {
-        id: asString(record.id) ?? conversationId,
-        listingId: asString(record.listingId) ?? asString(listingObj?.id),
+        id: asId(record.id) ?? conversationId,
+        listingId: asId(record.listingId) ?? asId(listingObj?.id),
         listingName: asString(record.listingName) ?? asString(listingObj?.name) ?? asString(listingObj?.title),
-        reservationId: asString(record.reservationId),
+        reservationId: asId(record.reservationId),
         guestName:
           asString(record.guestName) ??
           asString(guestObj?.fullName) ??
@@ -196,21 +205,40 @@ export class RepullClient implements RepullApi {
         `/v1/reservations/${encodeURIComponent(reservationId)}`,
       );
       const record = (data.data as Record<string, unknown> | undefined) ?? data;
-      const guestObj = record.guest as Record<string, unknown> | undefined;
+      const guestObj =
+        (record.primaryGuest as Record<string, unknown> | undefined) ??
+        (record.guest as Record<string, unknown> | undefined);
       const listingObj = record.listing as Record<string, unknown> | undefined;
+      const occupancyObj = record.occupancy as Record<string, unknown> | undefined;
+      const guestDetailsObj = record.guestDetails as Record<string, unknown> | undefined;
       const accessCodes = record.accessCodes as Array<Record<string, unknown>> | undefined;
 
       return {
-        id: asString(record.id) ?? reservationId,
-        listingId: asString(record.listingId) ?? asString(listingObj?.id),
+        id: asId(record.id) ?? reservationId,
+        listingId: asId(record.listingId) ?? asId(listingObj?.id),
         listingName: asString(record.listingName) ?? asString(listingObj?.name),
         guestName:
           asString(record.guestName) ??
           asString(guestObj?.fullName) ??
           asString(guestObj?.firstName),
-        checkIn: asString(record.checkIn) ?? asString(record.checkInDate) ?? asString(record.startDate),
-        checkOut: asString(record.checkOut) ?? asString(record.checkOutDate) ?? asString(record.endDate),
-        guestCount: typeof record.guestCount === 'number' ? record.guestCount : undefined,
+        checkIn:
+          asString(record.checkIn) ??
+          asString(record.checkinDate) ??
+          asString(record.checkInDate) ??
+          asString(record.startDate),
+        checkOut:
+          asString(record.checkOut) ??
+          asString(record.checkoutDate) ??
+          asString(record.checkOutDate) ??
+          asString(record.endDate),
+        guestCount:
+          typeof record.guestCount === 'number'
+            ? record.guestCount
+            : typeof occupancyObj?.total === 'number'
+              ? occupancyObj.total
+              : typeof guestDetailsObj?.numberOfGuests === 'number'
+                ? guestDetailsObj.numberOfGuests
+                : undefined,
         status: asString(record.status),
         accessCode: asString(accessCodes?.[0]?.code),
       };
@@ -240,7 +268,7 @@ export class RepullClient implements RepullApi {
     const record = (data.data as Record<string, unknown> | undefined) ?? data;
     return {
       status,
-      messageId: asString(record.id) ?? asString(record.messageId),
+      messageId: asId(record.id) ?? asId(record.messageId),
       deliveryStatus: asString(record.status),
       raw: data,
     };
@@ -281,7 +309,7 @@ export class RepullClient implements RepullApi {
 
     const record = (data.data as Record<string, unknown> | undefined) ?? data;
     return {
-      id: asString(record.id),
+      id: asId(record.id),
       secret: asString(record.secret),
       raw: data,
     };

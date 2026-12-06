@@ -79,14 +79,17 @@ export class MessageHandler {
       return { outcome: 'ignored_event_type' };
     }
 
-    if (envelope.event !== 'conversation.updated') {
+    if (
+      envelope.event !== 'reservation.message.received' &&
+      envelope.event !== 'conversation.updated'
+    ) {
       this.deps.store.markEventProcessed(envelope.eventId);
       return { outcome: 'ignored_event_type' };
     }
 
     const conversationId = extractConversationId(envelope.data);
     if (!conversationId) {
-      console.warn('[Alfred] conversation.updated missing conversationId:', envelope.data);
+      console.warn(`[Alfred] ${envelope.event} missing conversationId/threadId:`, envelope.data);
       this.deps.store.markEventProcessed(envelope.eventId);
       return { outcome: 'ignored_event_type' };
     }
@@ -126,8 +129,7 @@ export class MessageHandler {
 
     const conversation = await this.deps.repull.getConversation(conversationId);
     const reservationId =
-      conversation?.reservationId ??
-      (typeof envelope.data.reservationId === 'string' ? envelope.data.reservationId : undefined);
+      conversation?.reservationId ?? extractIdValue(envelope.data.reservationId);
 
     let reservation: RepullReservation | null = null;
     if (reservationId) {
@@ -407,11 +409,20 @@ export class MessageHandler {
   }
 }
 
+function extractIdValue(value: unknown): string | undefined {
+  if (typeof value === 'string' && value.length > 0) return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return undefined;
+}
+
 function extractConversationId(data: Record<string, unknown>): string | undefined {
-  if (typeof data.conversationId === 'string' && data.conversationId) return data.conversationId;
-  if (typeof data.id === 'string' && data.id) return data.id;
+  const direct =
+    extractIdValue(data.conversationId) ??
+    extractIdValue(data.threadId) ??
+    extractIdValue(data.id);
+  if (direct) return direct;
   const nested = data.conversation as Record<string, unknown> | undefined;
-  if (nested && typeof nested.id === 'string' && nested.id) return nested.id;
+  if (nested) return extractIdValue(nested.id);
   return undefined;
 }
 
@@ -424,7 +435,8 @@ function extractInlineMessage(
     (data.lastMessage as Record<string, unknown> | undefined) ??
     (data.message && typeof data.message === 'object'
       ? (data.message as Record<string, unknown>)
-      : undefined);
+      : undefined) ??
+    (typeof data.body === 'string' || typeof data.messageId === 'string' ? data : undefined);
 
   if (!candidate) return null;
   return normalizeMessage(candidate, conversationId);

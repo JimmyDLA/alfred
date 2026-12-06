@@ -204,4 +204,53 @@ describe('MessageHandler', () => {
     expect(result.outcome).toBe('ignored_non_guest_message');
     expect(mocks.brain.evaluate).not.toHaveBeenCalled();
   });
+
+  it('handles Repull reservation.message.received payloads with threadId and numeric reservationId', async () => {
+    const mocks = createMocks(
+      {
+        action: 'auto_send',
+        confidence: 0.95,
+        category: 'routine_guidebook',
+        reason: 'Check-in time is in guidebook',
+        draftReply: 'Hi Alex! Check-in is any time after 3:00 PM.',
+      },
+      [],
+    );
+    mocks.repull.getConversation = vi.fn().mockResolvedValue(null);
+
+    const handler = new MessageHandler({
+      repull: mocks.repull,
+      brain: mocks.brain,
+      notifier: mocks.notifier,
+      store: mocks.store,
+      defaultMode: 'hybrid',
+      autoSendConfidence: 0.85,
+      hostName: 'Jimmy',
+      getGuidebook: () => 'Check-in is after 3:00 PM.',
+    });
+
+    const result = await handler.handleRepullEvent({
+      event: 'reservation.message.received',
+      eventId: 'evt_5',
+      data: {
+        reservationId: 215906,
+        threadId: '532457',
+        from: { type: 'guest', name: 'Alex Morgan' },
+        body: 'Hi! What time can we check in?',
+        sentAt: '2026-05-01T15:00:00.000Z',
+        messageId: '1847801',
+        direction: 'inbound',
+        senderType: 'guest',
+        senderName: 'Alex Morgan',
+      },
+    });
+
+    expect(result.outcome).toBe('auto_sent');
+    expect(mocks.repull.getReservation).toHaveBeenCalledWith('215906');
+    expect(mocks.sendMessage).toHaveBeenCalledWith(
+      '532457',
+      'Hi Alex! Check-in is any time after 3:00 PM.',
+      'alfred-reply-1847801',
+    );
+  });
 });
