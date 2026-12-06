@@ -1,7 +1,8 @@
 import twilio from 'twilio';
+import type { AlertPriority, HostNotifier } from '../notifications/notifier.js';
 import type { AlfredMode, PendingApproval } from '../types.js';
 
-export interface SmsNotifier {
+export interface SmsNotifier extends HostNotifier {
   sendToHost(body: string): Promise<void>;
   formatEscalationSms(approval: PendingApproval, mode: AlfredMode): string;
 }
@@ -105,6 +106,18 @@ export class TwilioSmsNotifier implements SmsNotifier {
       `Draft: "${draftExcerpt}"`,
       `Reply: YES ${approval.id} | EDIT ${approval.id}: <msg> | NO ${approval.id}`,
     ].join('\n');
+  }
+
+  async notifyEscalation(approval: PendingApproval, mode: AlfredMode): Promise<void> {
+    await this.sendToHost(this.formatEscalationSms(approval, mode));
+  }
+
+  async notifyAlert(input: {
+    title: string;
+    message: string;
+    priority?: AlertPriority;
+  }): Promise<void> {
+    await this.sendToHost(`[${input.title}] ${input.message}`);
   }
 
   async sendToHost(body: string): Promise<void> {

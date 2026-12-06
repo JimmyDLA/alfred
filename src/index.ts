@@ -2,6 +2,8 @@ import 'dotenv/config';
 import { GeminiAlfredBrain } from './ai/alfredBrain.js';
 import { createApp } from './app.js';
 import { loadConfig, loadGuidebook } from './config.js';
+import { CompositeNotifier, type HostNotifier } from './notifications/notifier.js';
+import { NtfyNotifier } from './notifications/ntfyClient.js';
 import { RepullClient } from './repull/client.js';
 import { MessageHandler } from './services/messageHandler.js';
 import { TwilioSmsNotifier } from './sms/twilioClient.js';
@@ -13,13 +15,24 @@ const repull = new RepullClient({
   apiKey: config.repull.apiKey,
   baseUrl: config.repull.baseUrl,
 });
-const sms = new TwilioSmsNotifier(config.twilio);
+
+const activeNotifiers: HostNotifier[] = [];
+if (config.ntfy.enabled) {
+  activeNotifiers.push(new NtfyNotifier(config.ntfy));
+}
+
+const sms = config.twilio.enabled ? new TwilioSmsNotifier(config.twilio) : undefined;
+if (sms) {
+  activeNotifiers.push(sms);
+}
+
+const notifier = new CompositeNotifier(activeNotifiers);
 const brain = new GeminiAlfredBrain(config.gemini.apiKey, config.gemini.model);
 
 const handler = new MessageHandler({
   repull,
   brain,
-  sms,
+  notifier,
   store,
   defaultMode: config.alfredMode,
   autoSendConfidence: config.autoSendConfidence,
@@ -30,8 +43,13 @@ const handler = new MessageHandler({
 const app = createApp({ config, handler, sms, store });
 
 const server = app.listen(config.port, () => {
+  const channels = [
+    config.ntfy.enabled ? `ntfy(${config.ntfy.topic})` : null,
+    config.twilio.enabled ? 'twilio' : null,
+  ].filter(Boolean);
+
   console.log(
-    `[Alfred] Listening on port ${config.port} | mode=${handler.getCurrentMode()} | model=${config.gemini.model} | sms=${config.twilio.enabled ? 'twilio' : 'console-dry-run'}`,
+    `[Alfred] Listening on port ${config.port} | mode=${handler.getCurrentMode()} | model=${config.gemini.model} | notify=${channels.join('+') || 'console-dry-run'}`,
   );
   if (config.repull.allowUnsignedWebhooks) {
     console.warn(

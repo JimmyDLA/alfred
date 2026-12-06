@@ -26,6 +26,11 @@ const envSchema = z.object({
   GEMINI_API_KEY: z.string().default(''),
   GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
 
+  NTFY_SERVER_URL: z.string().url().default('https://ntfy.sh'),
+  NTFY_TOPIC: z.string().default(''),
+  NTFY_ACCESS_TOKEN: z.string().default(''),
+  ACTION_SIGNING_SECRET: z.string().default(''),
+
   TWILIO_ACCOUNT_SID: z.string().default(''),
   TWILIO_AUTH_TOKEN: z.string().default(''),
   TWILIO_FROM_NUMBER: z.string().default(''),
@@ -40,6 +45,7 @@ export interface AppConfig {
   guidebookPath: string;
   stateFilePath: string;
   hostName: string;
+  actionSigningSecret: string;
   repull: {
     apiKey: string;
     baseUrl: string;
@@ -49,6 +55,14 @@ export interface AppConfig {
   gemini: {
     apiKey: string;
     model: string;
+  };
+  ntfy: {
+    serverUrl: string;
+    topic: string;
+    accessToken: string;
+    publicBaseUrl: string;
+    actionSecret: string;
+    enabled: boolean;
   };
   twilio: {
     accountSid: string;
@@ -61,6 +75,13 @@ export interface AppConfig {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const parsed = envSchema.parse(env);
+  const publicBaseUrl = (parsed.PUBLIC_BASE_URL || '').replace(/\/+$/, '');
+  const actionSigningSecret =
+    parsed.ACTION_SIGNING_SECRET ||
+    parsed.REPULL_WEBHOOK_SECRET ||
+    (parsed.NTFY_TOPIC ? `ntfy-derived:${parsed.NTFY_TOPIC}` : '');
+
+  const ntfyEnabled = Boolean(parsed.NTFY_TOPIC);
   const twilioEnabled = Boolean(
     parsed.TWILIO_ACCOUNT_SID &&
       parsed.TWILIO_AUTH_TOKEN &&
@@ -70,12 +91,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   return {
     port: parsed.PORT,
-    publicBaseUrl: parsed.PUBLIC_BASE_URL || '',
+    publicBaseUrl,
     alfredMode: parsed.ALFRED_MODE,
     autoSendConfidence: parsed.ALFRED_AUTO_SEND_CONFIDENCE,
     guidebookPath: parsed.GUIDEBOOK_PATH,
     stateFilePath: parsed.STATE_FILE_PATH,
     hostName: parsed.HOST_NAME,
+    actionSigningSecret,
     repull: {
       apiKey: parsed.REPULL_API_KEY,
       baseUrl: parsed.REPULL_BASE_URL.replace(/\/+$/, ''),
@@ -85,6 +107,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     gemini: {
       apiKey: parsed.GEMINI_API_KEY,
       model: parsed.GEMINI_MODEL,
+    },
+    ntfy: {
+      serverUrl: parsed.NTFY_SERVER_URL.replace(/\/+$/, ''),
+      topic: parsed.NTFY_TOPIC,
+      accessToken: parsed.NTFY_ACCESS_TOKEN,
+      publicBaseUrl,
+      actionSecret: actionSigningSecret,
+      enabled: ntfyEnabled,
     },
     twilio: {
       accountSid: parsed.TWILIO_ACCOUNT_SID,
