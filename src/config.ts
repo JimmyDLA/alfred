@@ -25,7 +25,7 @@ const envSchema = z.object({
   ALLOW_UNSIGNED_WEBHOOKS: booleanFromEnv,
 
   GEMINI_API_KEY: z.string().default(''),
-  GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+  GEMINI_MODEL: z.string().default('gemini-3.5-flash-lite'),
 
   NTFY_SERVER_URL: z.string().url().default('https://ntfy.sh'),
   NTFY_TOPIC: z.string().default(''),

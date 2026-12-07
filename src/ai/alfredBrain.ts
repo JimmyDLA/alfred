@@ -65,7 +65,7 @@ export class GeminiAlfredBrain implements AlfredBrain {
   private readonly ai: GoogleGenAI;
   private readonly model: string;
 
-  constructor(apiKey: string, model = 'gemini-2.5-flash') {
+  constructor(apiKey: string, model = 'gemini-3.5-flash-lite') {
     if (!apiKey) {
       throw new Error('GEMINI_API_KEY is required to run GeminiAlfredBrain');
     }
