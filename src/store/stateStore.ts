@@ -8,6 +8,13 @@ import type {
   ReviewApprovalKind,
 } from '../types.js';
 
+interface PendingWelcome {
+  reservationId: string;
+  guestName?: string;
+  listingName?: string;
+  createdAt: string;
+}
+
 interface PersistedState {
   modeOverride?: AlfredMode;
   nextApprovalNumber: number;
@@ -15,6 +22,8 @@ interface PersistedState {
   processedEventIds: string[];
   processedMessageIds: string[];
   processedReviewKeys: string[];
+  welcomedReservationIds: string[];
+  pendingWelcomes: Record<string, PendingWelcome>;
   approvals: Record<string, PendingApproval>;
   reviewApprovals: Record<string, PendingReviewApproval>;
 }
@@ -48,6 +57,10 @@ export class StateStore {
           processedReviewKeys: Array.isArray(parsed.processedReviewKeys)
             ? parsed.processedReviewKeys
             : [],
+          welcomedReservationIds: Array.isArray(parsed.welcomedReservationIds)
+            ? parsed.welcomedReservationIds
+            : [],
+          pendingWelcomes: parsed.pendingWelcomes ?? {},
           approvals: parsed.approvals ?? {},
           reviewApprovals: parsed.reviewApprovals ?? {},
         };
@@ -62,6 +75,8 @@ export class StateStore {
       processedEventIds: [],
       processedMessageIds: [],
       processedReviewKeys: [],
+      welcomedReservationIds: [],
+      pendingWelcomes: {},
       approvals: {},
       reviewApprovals: {},
     };
@@ -232,5 +247,38 @@ export class StateStore {
     existing.status = status;
     this.persist();
     return existing;
+  }
+
+  hasWelcomedReservation(reservationId: string): boolean {
+    return this.state.welcomedReservationIds.includes(reservationId);
+  }
+
+  markReservationWelcomed(reservationId: string): void {
+    if (!reservationId) return;
+    if (!this.hasWelcomedReservation(reservationId)) {
+      this.state.welcomedReservationIds.push(reservationId);
+      if (this.state.welcomedReservationIds.length > MAX_TRACKED_IDS) {
+        this.state.welcomedReservationIds = this.state.welcomedReservationIds.slice(-MAX_TRACKED_IDS);
+      }
+    }
+    delete this.state.pendingWelcomes[reservationId];
+    this.persist();
+  }
+
+  queuePendingWelcome(input: {
+    reservationId: string;
+    guestName?: string;
+    listingName?: string;
+  }): void {
+    if (!input.reservationId || this.hasWelcomedReservation(input.reservationId)) return;
+    this.state.pendingWelcomes[input.reservationId] = {
+      ...input,
+      createdAt: new Date().toISOString(),
+    };
+    this.persist();
+  }
+
+  getPendingWelcome(reservationId: string): PendingWelcome | undefined {
+    return this.state.pendingWelcomes[reservationId];
   }
 }

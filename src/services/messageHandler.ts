@@ -36,6 +36,9 @@ export interface HandleWebhookResult {
     | 'ignored_duplicate_message'
     | 'auto_sent'
     | 'escalated'
+    | 'welcome_sent'
+    | 'welcome_escalated'
+    | 'welcome_queued'
     | 'delivery_failure_alerted';
   decision?: AlfredDecision;
   approval?: PendingApproval;
@@ -82,6 +85,14 @@ export class MessageHandler {
       }
       this.deps.store.markEventProcessed(envelope.eventId);
       return { outcome: 'ignored_event_type' };
+    }
+
+    if (
+      envelope.event === 'reservation.created' ||
+      envelope.event === 'reservation.updated' ||
+      envelope.event === 'reservation.thread.assigned'
+    ) {
+      return this.handleBookingWelcomeEvent(envelope);
     }
 
     if (
@@ -438,6 +449,205 @@ export class MessageHandler {
     const result = await this.approveById(cmd.approvalId);
     return result.message;
   }
+
+  private async handleBookingWelcomeEvent(
+    envelope: RepullWebhookEnvelope,
+  ): Promise<HandleWebhookResult> {
+    if (envelope.event === 'reservation.thread.assigned') {
+      const reservationId = extractIdValue(envelope.data.reservationId);
+      const threadId =
+        extractIdValue(envelope.data.threadId) ?? extractIdValue(envelope.data.conversationId);
+      if (!reservationId || !threadId) {
+        this.deps.store.markEventProcessed(envelope.eventId);
+        return { outcome: 'ignored_event_type' };
+      }
+
+      const pending = this.deps.store.getPendingWelcome(reservationId);
+      if (!pending || this.deps.store.hasWelcomedReservation(reservationId)) {
+        this.deps.store.markEventProcessed(envelope.eventId);
+        return { outcome: 'ignored_event_type' };
+      }
+
+      const conv = await this.deps.repull.getConversation(threadId);
+      const guestName =
+        pickRealGuestName(conv?.guestName, pending.guestName) ?? 'Guest';
+      const listingName = conv?.listingName ?? pending.listingName;
+      const result = await this.dispatchBookingWelcome({
+        reservationId,
+        conversationId: threadId,
+        guestName,
+        listingName,
+      });
+      this.deps.store.markEventProcessed(envelope.eventId);
+      return result;
+    }
+
+    const obj =
+      envelope.data.object && typeof envelope.data.object === 'object'
+        ? (envelope.data.object as Record<string, unknown>)
+        : envelope.data;
+
+    const reservationId = extractIdValue(obj.id) ?? extractIdValue(envelope.data.reservationId);
+    const status = String(obj.status ?? '').toLowerCase();
+    if (!reservationId || status !== 'confirmed') {
+      this.deps.store.markEventProcessed(envelope.eventId);
+      return { outcome: 'ignored_event_type' };
+    }
+
+    if (envelope.event === 'reservation.updated') {
+      const prev =
+        envelope.data.previousAttributes && typeof envelope.data.previousAttributes === 'object'
+          ? (envelope.data.previousAttributes as Record<string, unknown>)
+          : undefined;
+      const prevStatus = String(prev?.status ?? '').toLowerCase();
+      const justConfirmed =
+        prevStatus === 'pending' ||
+        prevStatus === 'inquiry' ||
+        prevStatus === 'awaiting_payment' ||
+        prevStatus === 'requested';
+      if (!justConfirmed) {
+        this.deps.store.markEventProcessed(envelope.eventId);
+        return { outcome: 'ignored_event_type' };
+      }
+    }
+
+    // Never welcome past stays or historical imports older than 48h
+    const checkOutRaw =
+      (typeof obj.checkoutDate === 'string' && obj.checkoutDate) ||
+      (typeof obj.checkOut === 'string' && obj.checkOut) ||
+      undefined;
+    if (checkOutRaw) {
+      const checkOutMs = Date.parse(checkOutRaw);
+      if (Number.isFinite(checkOutMs) && checkOutMs + 24 * 60 * 60 * 1000 < Date.now()) {
+        this.deps.store.markEventProcessed(envelope.eventId);
+        return { outcome: 'ignored_event_type' };
+      }
+    }
+
+    if (this.deps.store.hasWelcomedReservation(reservationId)) {
+      this.deps.store.markEventProcessed(envelope.eventId);
+      return { outcome: 'ignored_duplicate_message' };
+    }
+
+    const primaryGuest =
+      obj.primaryGuest && typeof obj.primaryGuest === 'object'
+        ? (obj.primaryGuest as Record<string, unknown>)
+        : undefined;
+    const guestId = extractIdValue(obj.guestId) ?? extractIdValue(primaryGuest?.id);
+    const initialGuestName = pickRealGuestName(
+      typeof primaryGuest?.firstName === 'string' ? primaryGuest.firstName : undefined,
+      typeof obj.guestName === 'string' ? obj.guestName : undefined,
+    );
+    const listingName = typeof obj.listingName === 'string' ? obj.listingName : undefined;
+
+    let conversationId =
+      extractIdValue(obj.threadId) ??
+      extractIdValue(obj.conversationId) ??
+      extractIdValue(envelope.data.threadId) ??
+      extractIdValue(envelope.data.conversationId);
+    let convGuestName: string | undefined;
+    let convListingName: string | undefined;
+
+    if (!conversationId && this.deps.repull.listConversations) {
+      try {
+        const conversations = await this.deps.repull.listConversations({
+          limit: 25,
+          order: 'recent',
+        });
+        const match =
+          conversations.find((c) => c.reservationId === reservationId) ??
+          (guestId ? conversations.find((c) => c.guestId === guestId) : undefined);
+        if (match) {
+          conversationId = match.id;
+          convGuestName = match.guestName;
+          convListingName = match.listingName;
+        }
+      } catch (err) {
+        console.warn(`[Alfred] Failed to look up conversation for reservation ${reservationId}:`, err);
+      }
+    }
+
+    if (!conversationId) {
+      this.deps.store.queuePendingWelcome({
+        reservationId,
+        guestName: initialGuestName,
+        listingName,
+      });
+      this.deps.store.markEventProcessed(envelope.eventId);
+      console.log(
+        `[Alfred] Queued booking welcome for reservation ${reservationId} (waiting for conversation thread to attach)`,
+      );
+      return { outcome: 'welcome_queued' };
+    }
+
+    const guestName = pickRealGuestName(convGuestName, initialGuestName) ?? 'Guest';
+    const result = await this.dispatchBookingWelcome({
+      reservationId,
+      conversationId,
+      guestName,
+      listingName: convListingName ?? listingName,
+    });
+    this.deps.store.markEventProcessed(envelope.eventId);
+    return result;
+  }
+
+  private async dispatchBookingWelcome(input: {
+    reservationId: string;
+    conversationId: string;
+    guestName: string;
+    listingName?: string;
+  }): Promise<HandleWebhookResult> {
+    const welcomeText = buildBookingWelcomeMessage(input.guestName);
+    const mode = this.getCurrentMode();
+
+    if (mode === 'hybrid') {
+      await this.deps.repull.sendMessage(
+        input.conversationId,
+        welcomeText,
+        buildMessageIdempotencyKey('auto', input.conversationId, `welcome-${input.reservationId}`, welcomeText),
+      );
+      this.deps.store.markReservationWelcomed(input.reservationId);
+      await this.deps.notifier.notifyAlert({
+        title: `Alfred Sent Booking Welcome — ${input.guestName}`,
+        message: `Auto-sent your booking welcome message on reservation #${input.reservationId}.`,
+        priority: 'low',
+      });
+      console.log(
+        `[Alfred] Auto-sent booking welcome on conversation ${input.conversationId} (reservation ${input.reservationId})`,
+      );
+      return { outcome: 'welcome_sent' };
+    }
+
+    const approval = this.deps.store.createApproval({
+      conversationId: input.conversationId,
+      messageId: `welcome-${input.reservationId}`,
+      guestName: input.guestName,
+      listingName: input.listingName,
+      guestMessage: `(New confirmed booking #${input.reservationId})`,
+      draftReply: welcomeText,
+      reason: 'New booking confirmed — ready to send your welcome message (Copilot mode active)',
+      category: 'routine_guidebook',
+    });
+    this.deps.store.markReservationWelcomed(input.reservationId);
+    await this.deps.notifier.notifyEscalation(approval, mode);
+    console.log(
+      `[Alfred] Drafted booking welcome #${approval.id} for ${input.guestName} (reservation ${input.reservationId})`,
+    );
+    return { outcome: 'welcome_escalated', approval };
+  }
+}
+
+export function buildBookingWelcomeMessage(guestName?: string): string {
+  const realName = pickRealGuestName(guestName);
+  const firstName = realName?.split(/\s+/)[0];
+  const greeting = firstName ? `Hi ${firstName},` : 'Hi there,';
+  return [
+    greeting,
+    '',
+    "Thanks for booking our home. We're looking forward to hosting you. Check-in is anytime after 3:00 PM with easy self check-in, and all the lockbox and house details will be ready for you before arrival.",
+    '',
+    'Feel free to reach out if you have any questions while planning your trip. Happy to help.',
+  ].join('\n');
 }
 
 function pickRealGuestName(...candidates: Array<string | undefined>): string | undefined {

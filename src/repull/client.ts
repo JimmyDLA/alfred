@@ -20,6 +20,10 @@ export interface SendMessageResult {
 
 export interface RepullApi {
   getConversation(conversationId: string): Promise<RepullConversation | null>;
+  listConversations?(options?: {
+    limit?: number;
+    order?: 'recent' | 'created';
+  }): Promise<RepullConversation[]>;
   getConversationMessages(conversationId: string): Promise<RepullMessage[]>;
   getReservation(reservationId: string): Promise<RepullReservation | null>;
   sendMessage(
@@ -190,6 +194,7 @@ export class RepullClient implements RepullApi {
           asString(listingObj?.title) ??
           asString(record.subject),
         reservationId: asId(record.reservationId),
+        guestId: asId(record.guestId) ?? asId(guestObj?.id),
         guestName:
           asString(record.guestName) ??
           asString(guestObj?.displayName) ??
@@ -202,6 +207,54 @@ export class RepullClient implements RepullApi {
       console.warn(`[Repull] Could not fetch conversation ${conversationId}:`, err);
       return null;
     }
+  }
+
+  async listConversations(options?: {
+    limit?: number;
+    order?: 'recent' | 'created';
+  }): Promise<RepullConversation[]> {
+    const params = new URLSearchParams();
+    params.set('limit', String(options?.limit ?? 25));
+    params.set('order', options?.order ?? 'recent');
+
+    const { data } = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/conversations?${params.toString()}`,
+    );
+
+    const items = Array.isArray(data.data)
+      ? data.data
+      : Array.isArray(data.conversations)
+        ? data.conversations
+        : Array.isArray(data)
+          ? data
+          : [];
+
+    return items
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((record) => {
+        const guestObj = record.guest as Record<string, unknown> | undefined;
+        const listingObj = record.listing as Record<string, unknown> | undefined;
+        return {
+          id: asId(record.id) ?? '',
+          listingId: asId(record.listingId) ?? asId(listingObj?.id),
+          listingName:
+            asString(record.listingName) ??
+            asString(listingObj?.name) ??
+            asString(listingObj?.title) ??
+            asString(record.subject),
+          reservationId: asId(record.reservationId),
+          guestId: asId(record.guestId) ?? asId(guestObj?.id),
+          guestName:
+            asString(record.guestName) ??
+            asString(guestObj?.displayName) ??
+            asString(guestObj?.firstName) ??
+            asString(guestObj?.fullName) ??
+            asString(guestObj?.name),
+          platform: asString(record.platform) ?? asString(record.channel),
+        };
+      })
+      .filter((c) => Boolean(c.id));
   }
 
   async getConversationMessages(conversationId: string): Promise<RepullMessage[]> {

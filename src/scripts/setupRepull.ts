@@ -44,6 +44,9 @@ async function main(): Promise<void> {
       events: [
         'reservation.message.received',
         'conversation.message.status_changed',
+        'reservation.created',
+        'reservation.updated',
+        'reservation.thread.assigned',
         'review.created',
       ],
     });

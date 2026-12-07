@@ -28,6 +28,7 @@ export interface RepullConversation {
   listingId?: string;
   listingName?: string;
   reservationId?: string;
+  guestId?: string;
   guestName?: string;
   platform?: string;
   messages?: RepullMessage[];

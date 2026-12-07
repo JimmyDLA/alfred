@@ -373,4 +373,132 @@ describe('MessageHandler', () => {
       }),
     );
   });
+
+  it('auto-sends personalized booking welcome on reservation.created in hybrid mode and deduplicates', async () => {
+    const mocks = createMocks(
+      {
+        action: 'auto_send',
+        confidence: 1,
+        category: 'routine_guidebook',
+        reason: 'unused',
+        draftReply: 'unused',
+      },
+      [],
+    );
+    mocks.repull.listConversations = vi.fn().mockResolvedValue([
+      {
+        id: 'conv_booking_1',
+        reservationId: '900001',
+        guestId: '900002',
+        guestName: 'Taylor Reed',
+        listingName: 'Minimal Modern Home Getaway',
+      },
+    ]);
+
+    const handler = new MessageHandler({
+      repull: mocks.repull,
+      brain: mocks.brain,
+      notifier: mocks.notifier,
+      store: mocks.store,
+      defaultMode: 'hybrid',
+      autoSendConfidence: 0.85,
+      hostName: 'Jimmy',
+      getGuidebook: () => 'Guidebook',
+    });
+
+    const futureCheckout = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const res = await handler.handleRepullEvent({
+      event: 'reservation.created',
+      eventId: 'evt_book_1',
+      data: {
+        object: {
+          id: 900001,
+          status: 'confirmed',
+          checkoutDate: futureCheckout,
+          guestId: '900002',
+          guestName: 'Taylor Reed',
+          primaryGuest: { firstName: 'Taylor', lastName: 'Reed' },
+        },
+      },
+    });
+
+    expect(res.outcome).toBe('welcome_sent');
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+    const sentBody = mocks.sendMessage.mock.calls[0]?.[1] as string;
+    expect(sentBody).toContain('Hi Taylor,');
+    expect(sentBody).toContain("Thanks for booking our home. We're looking forward to hosting you.");
+    expect(sentBody).toContain('Check-in is anytime after 3:00 PM');
+
+    // Editing the same confirmed reservation later must not re-welcome
+    const editRes = await handler.handleRepullEvent({
+      event: 'reservation.updated',
+      eventId: 'evt_book_2',
+      data: {
+        object: { id: 900001, status: 'confirmed', checkoutDate: futureCheckout },
+        previousAttributes: { checkinDate: '2026-12-10' },
+      },
+    });
+    expect(editRes.outcome).toBe('ignored_event_type');
+    expect(mocks.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('queues welcome when thread is not attached yet and drafts for approval in copilot mode once assigned', async () => {
+    const mocks = createMocks(
+      {
+        action: 'auto_send',
+        confidence: 1,
+        category: 'routine_guidebook',
+        reason: 'unused',
+        draftReply: 'unused',
+      },
+      [],
+    );
+    mocks.repull.listConversations = vi.fn().mockResolvedValue([]);
+    mocks.repull.getConversation = vi.fn().mockResolvedValue({
+      id: 'conv_late_99',
+      reservationId: '900099',
+      guestName: 'Laura',
+      listingName: 'Minimal Modern Home Getaway',
+    });
+
+    const handler = new MessageHandler({
+      repull: mocks.repull,
+      brain: mocks.brain,
+      notifier: mocks.notifier,
+      store: mocks.store,
+      defaultMode: 'copilot',
+      autoSendConfidence: 0.85,
+      hostName: 'Jimmy',
+      getGuidebook: () => 'Guidebook',
+    });
+
+    const futureCheckout = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const queued = await handler.handleRepullEvent({
+      event: 'reservation.created',
+      eventId: 'evt_book_99',
+      data: {
+        object: {
+          id: 900099,
+          status: 'confirmed',
+          checkoutDate: futureCheckout,
+          guestName: 'Laura',
+        },
+      },
+    });
+    expect(queued.outcome).toBe('welcome_queued');
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+
+    const assigned = await handler.handleRepullEvent({
+      event: 'reservation.thread.assigned',
+      eventId: 'evt_assign_99',
+      data: {
+        reservationId: 900099,
+        threadId: 'conv_late_99',
+      },
+    });
+    expect(assigned.outcome).toBe('welcome_escalated');
+    expect(assigned.approval?.guestName).toBe('Laura');
+    expect(assigned.approval?.draftReply).toContain('Hi Laura,');
+    expect(mocks.notifyEscalation).toHaveBeenCalledTimes(1);
+  });
 });
