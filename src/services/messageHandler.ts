@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   findAirbnbContentViolations,
   findPreBookingPrivacyViolations,
@@ -196,7 +197,7 @@ export class MessageHandler {
       await this.deps.repull.sendMessage(
         input.conversationId,
         decision.draftReply,
-        `alfred-reply-${input.latestMessage.id}`,
+        buildMessageIdempotencyKey('auto', input.conversationId, input.latestMessage.id, decision.draftReply),
       );
       console.log(
         `[Alfred] Auto-sent reply on conversation ${input.conversationId} (confidence=${decision.confidence.toFixed(2)}, category=${decision.category})`,
@@ -389,7 +390,7 @@ export class MessageHandler {
     await this.deps.repull.sendMessage(
       approval.conversationId,
       textToSend,
-      `alfred-approved-${approval.id}`,
+      buildMessageIdempotencyKey('approved', approval.conversationId, approval.messageId, textToSend),
     );
     this.deps.store.updateApprovalStatus(approval.id, 'sent');
 
@@ -435,6 +436,16 @@ export class MessageHandler {
     const result = await this.approveById(cmd.approvalId);
     return result.message;
   }
+}
+
+function buildMessageIdempotencyKey(
+  kind: 'auto' | 'approved',
+  conversationId: string,
+  messageId: string,
+  body: string,
+): string {
+  const hash = crypto.createHash('sha256').update(body).digest('hex').slice(0, 12);
+  return `alfred-${kind}-${conversationId}-${messageId}-${hash}`;
 }
 
 function extractIdValue(value: unknown): string | undefined {

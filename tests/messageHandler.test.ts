@@ -133,7 +133,7 @@ describe('MessageHandler', () => {
     expect(mocks.sendMessage).toHaveBeenCalledWith(
       'conv_1',
       'Hi Maya, let me check with our cleaner and get right back to you on a 12pm check-in!',
-      'alfred-approved-1',
+      expect.stringMatching(/^alfred-approved-conv_1-msg_101-[0-9a-f]{12}$/),
     );
     expect(mocks.notifyAlert).toHaveBeenCalledTimes(1);
   });
@@ -250,7 +250,7 @@ describe('MessageHandler', () => {
     expect(mocks.sendMessage).toHaveBeenCalledWith(
       '532457',
       'Hi Alex! Check-in is any time after 3:00 PM.',
-      'alfred-reply-1847801',
+      expect.stringMatching(/^alfred-auto-532457-1847801-[0-9a-f]{12}$/),
     );
   });
 
