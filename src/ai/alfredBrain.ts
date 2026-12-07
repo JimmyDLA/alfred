@@ -200,6 +200,23 @@ export class GeminiAlfredBrain implements AlfredBrain, ReviewBrain {
       ? 'CONFIRMED RESERVATION (guest has a confirmed booking)'
       : `NOT CONFIRMED (${input.reservation?.status ?? 'pre-booking inquiry / no booking on file'})`;
 
+    const rawFirstName = input.guestName.trim().split(/\s+/)[0] ?? '';
+    const lowerFirst = rawFirstName.toLowerCase();
+    const guestFirstName =
+      rawFirstName &&
+      lowerFirst !== 'guest' &&
+      lowerFirst !== 'unknown' &&
+      lowerFirst !== 'airbnb'
+        ? rawFirstName
+        : null;
+
+    const alreadyGreeted = input.recentMessages.some((m) => m.senderRole === 'host');
+    const greetingGuidance = alreadyGreeted
+      ? 'FOLLOW-UP MESSAGE (you already greeted this guest earlier in the thread): DO NOT start with "Hi <Name>," or "Hello!" again — jump straight into answering naturally like a real follow-up text.'
+      : guestFirstName
+        ? `FIRST HOST REPLY IN THREAD: Open naturally with "Hi ${guestFirstName}," (using their first name only).`
+        : 'FIRST HOST REPLY IN THREAD (guest first name unavailable): Open naturally with "Hi there," — NEVER write "Hi Guest" or "Hello Guest".';
+
     const systemInstruction = `You are writing Airbnb guest messages directly as ${input.hostName}, a friendly, down-to-earth homeowner.
 
 Your job is to read the guest's latest message, classify whether it can be safely auto-answered from the Property Guidebook, and draft a short, natural reply that sounds like a real person texting — NOT an AI or hotel concierge.
@@ -221,7 +238,9 @@ STRICT RULES:
 7. CASUAL HUMAN VOICE (FOLLOW CLOSELY):
    - Write like a real homeowner sending a quick, friendly Airbnb message — follow the Tone & Style Preferences and Sample Replies in the guidebook closely.
    - Keep simple answers brief (1-3 short sentences). Match the length and energy of the guest's message.
-   - Address the guest by first name only (e.g. "Hi Alex," — never full name). If you're already mid-conversation, don't repeat formal greetings every time.
+   - GREETING RULE (FOLLOW STRICTLY):
+     * NEVER write "Hi Guest", "Hello Guest", or use the word "Guest" as a name.
+     * Follow the Greeting Guidance in Reservation Context: on the first host reply in a thread, greet with the guest's first name only (e.g. "Hi Laura," — never full name, or "Hi there," if no first name is known). On follow-up messages when you have already replied earlier in the conversation, skip the greeting and answer directly.
    - Use natural contractions ("it's", "that shouldn't be a problem", "you'll", "we're") and refer to the listing casually as "our home" or "the house" instead of formal listing titles.
    - NEVER use robotic customer-support clichés: no "Certainly!", "Absolutely!", "Thank you for your inquiry", "I would be happy to assist", "Please do not hesitate to reach out", "Our standard check-in time is...", or repeating the guest's question back to them.
    - Only answer what the guest actually asked — don't dump unrelated house rules.
@@ -233,7 +252,8 @@ ${input.guidebook}
 
 === RESERVATION CONTEXT ===
 Booking Status: ${bookingStatusLine}
-Guest: ${input.guestName}
+Greeting Guidance: ${greetingGuidance}
+Guest First Name: ${guestFirstName ?? '(unknown — never call them "Guest")'}
 Listing: ${input.listingName ?? 'Unknown'}
 ${reservationBlock}
 

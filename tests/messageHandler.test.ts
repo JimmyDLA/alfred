@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AlfredBrain } from '../src/ai/alfredBrain.js';
 import type { HostNotifier } from '../src/notifications/notifier.js';
-import type { RepullApi } from '../src/repull/client.js';
+import { normalizeMessage, type RepullApi } from '../src/repull/client.js';
 import { MessageHandler } from '../src/services/messageHandler.js';
 import { StateStore } from '../src/store/stateStore.js';
 import type { AlfredDecision, RepullMessage } from '../src/types.js';
@@ -299,5 +299,78 @@ describe('MessageHandler', () => {
     expect(result.decision?.reason).toContain('lockbox/door access code');
     expect(result.decision?.reason).toContain('Wi-Fi password');
     expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('normalizes Repull outbound user messages as host and resolves real guest displayName over Guest placeholder', async () => {
+    const outbound = normalizeMessage(
+      {
+        id: '6193325',
+        direction: 'outbound',
+        senderType: 'user',
+        senderName: 'Repull API',
+        body: 'Hi Laura, up to 10 guests can stay!',
+        sentAt: '2026-12-07T16:50:49.633Z',
+      },
+      '667258',
+    );
+    expect(outbound.senderRole).toBe('host');
+
+    const inbound = normalizeMessage(
+      {
+        id: '6193400',
+        direction: 'inbound',
+        senderType: 'guest',
+        senderName: 'Guest',
+        body: 'How many parking spaces does it have?',
+        sentAt: '2026-12-07T21:25:12.000Z',
+      },
+      '667258',
+    );
+    expect(inbound.senderRole).toBe('guest');
+
+    const mocks = createMocks(
+      {
+        action: 'auto_send',
+        confidence: 0.96,
+        category: 'routine_guidebook',
+        reason: 'Parking info in guidebook',
+        draftReply: 'There is free parking in the driveway plus free street parking.',
+      },
+      [outbound, inbound],
+    );
+    mocks.repull.getConversation = vi.fn().mockResolvedValue({
+      id: '667258',
+      guestName: 'Laura',
+      listingName: 'Minimal Modern Home Getaway',
+    });
+
+    const handler = new MessageHandler({
+      repull: mocks.repull,
+      brain: mocks.brain,
+      notifier: mocks.notifier,
+      store: mocks.store,
+      defaultMode: 'copilot',
+      autoSendConfidence: 0.85,
+      hostName: 'Jimmy',
+      getGuidebook: () => 'Free driveway and street parking.',
+    });
+
+    const result = await handler.handleRepullEvent({
+      event: 'reservation.message.received',
+      eventId: 'evt_laura_1',
+      data: { threadId: '667258' },
+    });
+
+    expect(result.outcome).toBe('escalated');
+    expect(result.approval?.guestName).toBe('Laura');
+    expect(mocks.brain.evaluate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        guestName: 'Laura',
+        recentMessages: expect.arrayContaining([
+          expect.objectContaining({ senderRole: 'host' }),
+          expect.objectContaining({ senderRole: 'guest' }),
+        ]),
+      }),
+    );
   });
 });

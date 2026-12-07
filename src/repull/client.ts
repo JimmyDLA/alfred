@@ -63,28 +63,29 @@ function asId(value: unknown): string | undefined {
 
 function normalizeSenderRole(raw: Record<string, unknown>): RepullMessage['senderRole'] {
   const fromObj = raw.from && typeof raw.from === 'object' ? (raw.from as Record<string, unknown>) : undefined;
+  const direction = (asString(raw.direction) ?? '').toLowerCase();
   const roleCandidate = (
     asString(raw.senderRole) ??
     asString(raw.senderType) ??
     asString(fromObj?.type) ??
     asString(raw.role) ??
-    asString(raw.direction) ??
     ''
   ).toLowerCase();
 
-  if (roleCandidate === 'guest' || roleCandidate === 'inbound' || roleCandidate === 'incoming') {
-    return 'guest';
-  }
-  if (
-    roleCandidate === 'host' ||
-    roleCandidate === 'cohost' ||
-    roleCandidate === 'outbound' ||
-    roleCandidate === 'outgoing'
-  ) {
-    return 'host';
-  }
   if (roleCandidate === 'system') {
     return 'system';
+  }
+  if (roleCandidate === 'guest') {
+    return 'guest';
+  }
+  if (roleCandidate === 'host' || roleCandidate === 'cohost' || roleCandidate === 'user') {
+    return 'host';
+  }
+  if (direction === 'inbound' || direction === 'incoming') {
+    return 'guest';
+  }
+  if (direction === 'outbound' || direction === 'outgoing') {
+    return 'host';
   }
   if (raw.fromGuest === true || raw.isFromGuest === true) return 'guest';
   if (raw.fromHost === true || raw.isFromHost === true) return 'host';
@@ -183,12 +184,18 @@ export class RepullClient implements RepullApi {
       return {
         id: asId(record.id) ?? conversationId,
         listingId: asId(record.listingId) ?? asId(listingObj?.id),
-        listingName: asString(record.listingName) ?? asString(listingObj?.name) ?? asString(listingObj?.title),
+        listingName:
+          asString(record.listingName) ??
+          asString(listingObj?.name) ??
+          asString(listingObj?.title) ??
+          asString(record.subject),
         reservationId: asId(record.reservationId),
         guestName:
           asString(record.guestName) ??
+          asString(guestObj?.displayName) ??
+          asString(guestObj?.firstName) ??
           asString(guestObj?.fullName) ??
-          asString(guestObj?.firstName),
+          asString(guestObj?.name),
         platform: asString(record.platform) ?? asString(record.channel),
       };
     } catch (err) {

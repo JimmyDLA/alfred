@@ -142,10 +142,12 @@ export class MessageHandler {
     }
 
     const guestName =
-      conversation?.guestName ??
-      reservation?.guestName ??
-      latestMessage.senderName ??
-      'Guest';
+      pickRealGuestName(
+        conversation?.guestName,
+        reservation?.guestName,
+        latestMessage.senderName,
+        typeof envelope.data.senderName === 'string' ? envelope.data.senderName : undefined,
+      ) ?? 'Guest';
     const listingName = conversation?.listingName ?? reservation?.listingName;
 
     const result = await this.evaluateAndDispatch({
@@ -436,6 +438,19 @@ export class MessageHandler {
     const result = await this.approveById(cmd.approvalId);
     return result.message;
   }
+}
+
+function pickRealGuestName(...candidates: Array<string | undefined>): string | undefined {
+  for (const raw of candidates) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (lower === 'guest' || lower === 'airbnb guest' || lower === 'unknown' || lower === 'repull api') {
+      continue;
+    }
+    return trimmed;
+  }
+  return undefined;
 }
 
 function buildMessageIdempotencyKey(
