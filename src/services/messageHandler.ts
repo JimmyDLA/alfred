@@ -1,4 +1,8 @@
-import { findAirbnbContentViolations, type AlfredBrain } from '../ai/alfredBrain.js';
+import {
+  findAirbnbContentViolations,
+  findPreBookingPrivacyViolations,
+  type AlfredBrain,
+} from '../ai/alfredBrain.js';
 import type { HostNotifier } from '../notifications/notifier.js';
 import { normalizeMessage, type RepullApi } from '../repull/client.js';
 import { parseHostSmsCommand } from '../sms/twilioClient.js';
@@ -171,8 +175,10 @@ export class MessageHandler {
     dryRun?: boolean;
   }): Promise<HandleWebhookResult> {
     const mode = this.getCurrentMode();
+    const guidebook = this.deps.getGuidebook();
+    const isConfirmedReservation = input.reservation?.status?.toLowerCase() === 'confirmed';
     const rawDecision = await this.deps.brain.evaluate({
-      guidebook: this.deps.getGuidebook(),
+      guidebook,
       hostName: this.deps.hostName,
       guestName: input.guestName,
       listingName: input.listingName,
@@ -181,7 +187,10 @@ export class MessageHandler {
       latestGuestMessage: input.latestMessage.body,
     });
 
-    const decision = this.applyGuardrails(rawDecision, mode);
+    const decision = this.applyGuardrails(rawDecision, mode, {
+      guidebook,
+      isConfirmedReservation,
+    });
 
     if (decision.action === 'auto_send' && !input.dryRun) {
       await this.deps.repull.sendMessage(
@@ -219,7 +228,11 @@ export class MessageHandler {
     return { outcome: 'escalated', decision, approval };
   }
 
-  private applyGuardrails(decision: AlfredDecision, mode: AlfredMode): AlfredDecision {
+  private applyGuardrails(
+    decision: AlfredDecision,
+    mode: AlfredMode,
+    context: { guidebook: string; isConfirmedReservation: boolean },
+  ): AlfredDecision {
     const violations = findAirbnbContentViolations(decision.draftReply);
     if (violations.length > 0) {
       return {
@@ -228,6 +241,21 @@ export class MessageHandler {
         category: 'airbnb_content_policy',
         reason: `Blocked auto-send: draft ${violations.join(', ')} (Airbnb rejects these)`,
       };
+    }
+
+    if (!context.isConfirmedReservation) {
+      const privacyViolations = findPreBookingPrivacyViolations(
+        decision.draftReply,
+        context.guidebook,
+      );
+      if (privacyViolations.length > 0) {
+        return {
+          ...decision,
+          action: 'escalate',
+          category: 'policy_exception',
+          reason: `Blocked auto-send: draft ${privacyViolations.join(', ')} for a non-confirmed booking/inquiry`,
+        };
+      }
     }
 
     if (!decision.draftReply.trim()) {

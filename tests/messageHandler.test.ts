@@ -253,4 +253,51 @@ describe('MessageHandler', () => {
       'alfred-reply-1847801',
     );
   });
+
+  it('blocks auto-send if draft leaks street address, lockbox code, or Wi-Fi password on a pre-booking inquiry', async () => {
+    const sampleGuidebook = [
+      '- **Address:** 123 Maple Street, Providence, RI 02911',
+      '- **Lockbox Code:** 4829',
+      '- **Password:** SecretWifi99!',
+    ].join('\n');
+
+    const mocks = createMocks(
+      {
+        action: 'auto_send',
+        confidence: 0.99,
+        category: 'routine_guidebook',
+        reason: 'Answered from guidebook',
+        draftReply: 'Hi Sam, the house is at 123 Maple Street and the lockbox code is 4829 (Wi-Fi: SecretWifi99!).',
+      },
+      [{ ...guestMsg, id: 'msg_inquiry', body: 'Where is the house and what is the lockbox code?' }],
+    );
+    mocks.repull.getConversation = vi.fn().mockResolvedValue({
+      id: 'conv_inquiry',
+      guestName: 'Sam',
+    });
+    mocks.repull.getReservation = vi.fn().mockResolvedValue(null);
+
+    const handler = new MessageHandler({
+      repull: mocks.repull,
+      brain: mocks.brain,
+      notifier: mocks.notifier,
+      store: mocks.store,
+      defaultMode: 'hybrid',
+      autoSendConfidence: 0.85,
+      hostName: 'Jimmy',
+      getGuidebook: () => sampleGuidebook,
+    });
+
+    const result = await handler.handleRepullEvent({
+      event: 'reservation.message.received',
+      eventId: 'evt_inquiry_1',
+      data: { threadId: 'conv_inquiry' },
+    });
+
+    expect(result.outcome).toBe('escalated');
+    expect(result.decision?.reason).toContain('exact street address');
+    expect(result.decision?.reason).toContain('lockbox/door access code');
+    expect(result.decision?.reason).toContain('Wi-Fi password');
+    expect(mocks.sendMessage).not.toHaveBeenCalled();
+  });
 });
