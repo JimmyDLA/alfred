@@ -20,6 +20,34 @@ export interface AlfredBrain {
   evaluate(input: EvaluateGuestMessageInput): Promise<AlfredDecision>;
 }
 
+export interface DraftGuestReviewInput {
+  guidebook: string;
+  hostName: string;
+  guestName: string;
+  listingName?: string;
+  reservation?: RepullReservation | null;
+}
+
+export interface GuestReviewDraft {
+  publicReview: string;
+  privateFeedback: string;
+}
+
+export interface DraftReviewReplyInput {
+  guidebook: string;
+  hostName: string;
+  guestName: string;
+  listingName?: string;
+  guestRating?: number | null;
+  guestReviewText: string;
+  guestPrivateFeedback?: string | null;
+}
+
+export interface ReviewBrain {
+  draftGuestReview(input: DraftGuestReviewInput): Promise<GuestReviewDraft>;
+  draftReviewReply(input: DraftReviewReplyInput): Promise<string>;
+}
+
 const decisionSchema = z.object({
   action: z.enum(['auto_send', 'escalate']),
   confidence: z.number().min(0).max(1),
@@ -134,7 +162,7 @@ export function findPreBookingPrivacyViolations(draftReply: string, guidebook: s
   return violations;
 }
 
-export class GeminiAlfredBrain implements AlfredBrain {
+export class GeminiAlfredBrain implements AlfredBrain, ReviewBrain {
   private readonly ai: GoogleGenAI;
   private readonly model: string;
 
@@ -264,5 +292,99 @@ ${input.latestGuestMessage}`;
 
     const parsed = decisionSchema.parse(JSON.parse(rawText));
     return parsed;
+  }
+
+  async draftGuestReview(input: DraftGuestReviewInput): Promise<GuestReviewDraft> {
+    const firstName = input.guestName.trim().split(/\s+/)[0] || 'our guest';
+    const stayInfo = input.reservation
+      ? `Check-in: ${input.reservation.checkIn ?? 'unknown'}, Check-out: ${input.reservation.checkOut ?? 'unknown'}, Guests: ${input.reservation.guestCount ?? 'unknown'}`
+      : 'Stay dates unavailable';
+
+    const systemInstruction = `You are writing an Airbnb host review of a departing guest directly as ${input.hostName}.
+
+STYLE & RULES:
+- Match ${input.hostName}'s casual, genuine, down-to-earth voice from the Property Guidebook's Tone & Style Preferences / Sample Replies.
+- Write a short, warm, authentic publicReview (1-3 sentences, max 500 characters) praising ${firstName} as a great guest (easy communication, respectful of our home, welcome back anytime).
+- Never invent specific incidents or details that didn't happen (e.g., don't make up specific gifts or conversations).
+- Keep privateFeedback to a brief optional thank-you note (1 short sentence, or empty string "").
+- Never include phone numbers, email addresses, external URLs, or emojis.
+- Never use stiff AI clichés ("It was an absolute pleasure hosting...", "We wholeheartedly recommend...").`;
+
+    const response = await this.ai.models.generateContent({
+      model: this.model,
+      contents: `=== TONE & PROPERTY CONTEXT ===\n${input.guidebook}\n\n=== GUEST STAY ===\nGuest: ${firstName}\nListing: ${input.listingName ?? 'our home'}\n${stayInfo}`,
+      config: {
+        systemInstruction,
+        temperature: 0.55,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            publicReview: { type: Type.STRING },
+            privateFeedback: { type: Type.STRING },
+          },
+          required: ['publicReview', 'privateFeedback'],
+        },
+      },
+    });
+
+    const rawText = response.text;
+    if (!rawText) {
+      return {
+        publicReview: `${firstName} was a great guest! Easy to communicate with and took great care of our home. Welcome back anytime.`,
+        privateFeedback: '',
+      };
+    }
+
+    const parsed = z
+      .object({
+        publicReview: z.string(),
+        privateFeedback: z.string().default(''),
+      })
+      .parse(JSON.parse(rawText));
+
+    return {
+      publicReview: parsed.publicReview.trim().slice(0, 1000),
+      privateFeedback: parsed.privateFeedback.trim().slice(0, 1000),
+    };
+  }
+
+  async draftReviewReply(input: DraftReviewReplyInput): Promise<string> {
+    const firstName = input.guestName.trim().split(/\s+/)[0] || 'there';
+    const systemInstruction = `You are writing a public Airbnb host response to a guest's review directly as ${input.hostName}.
+
+STYLE & RULES:
+- Match ${input.hostName}'s casual, relaxed, human voice from the Property Guidebook's Tone & Style Preferences / Sample Replies.
+- Keep it short and genuine (1-3 sentences, max 500 characters).
+- Open simply with "Hi ${firstName}," or "Thanks ${firstName}!" — never stiff or corporate.
+- If the review is positive (4-5 stars), thank them warmly, reference something specific they enjoyed if mentioned, and welcome them back to our home.
+- If the review has criticism or lower stars (1-3 stars), stay calm, gracious, and non-defensive: thank them for the feedback and note we'll look into what they mentioned.
+- NEVER reveal or reference anything from the guest's private feedback in your public reply!
+- Never include phone numbers, email addresses, external URLs, or emojis.`;
+
+    const response = await this.ai.models.generateContent({
+      model: this.model,
+      contents: `=== TONE & PROPERTY CONTEXT ===\n${input.guidebook}\n\n=== GUEST REVIEW TO REPLY TO ===\nGuest: ${firstName}\nStar Rating: ${input.guestRating ?? 'Unknown'}\nPublic Review: "${input.guestReviewText}"`,
+      config: {
+        systemInstruction,
+        temperature: 0.5,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            reply: { type: Type.STRING },
+          },
+          required: ['reply'],
+        },
+      },
+    });
+
+    const rawText = response.text;
+    if (!rawText) {
+      return `Hi ${firstName}, thanks so much for staying at our home and leaving a review! You're welcome back anytime.`;
+    }
+
+    const parsed = z.object({ reply: z.string() }).parse(JSON.parse(rawText));
+    return parsed.reply.trim().slice(0, 1000);
   }
 }

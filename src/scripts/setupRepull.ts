@@ -41,7 +41,11 @@ async function main(): Promise<void> {
     console.log(`[Alfred] Registering Repull webhook at ${webhookUrl}...`);
     const result = await repull.registerWebhook({
       url: webhookUrl,
-      events: ['reservation.message.received', 'conversation.message.status_changed'],
+      events: [
+        'reservation.message.received',
+        'conversation.message.status_changed',
+        'review.created',
+      ],
     });
 
     console.log('\nWebhook registered!');

@@ -6,6 +6,7 @@ import { CompositeNotifier, type HostNotifier } from './notifications/notifier.j
 import { NtfyNotifier } from './notifications/ntfyClient.js';
 import { RepullClient } from './repull/client.js';
 import { MessageHandler } from './services/messageHandler.js';
+import { ReviewHandler } from './services/reviewHandler.js';
 import { TwilioSmsNotifier } from './sms/twilioClient.js';
 import { StateStore } from './store/stateStore.js';
 
@@ -40,7 +41,33 @@ const handler = new MessageHandler({
   getGuidebook: () => loadGuidebook(config.guidebookPath, config.guidebookBase64),
 });
 
-const app = createApp({ config, handler, sms, store });
+const reviewHandler = new ReviewHandler({
+  repull,
+  brain,
+  notifier,
+  store,
+  hostName: config.hostName,
+  getGuidebook: () => loadGuidebook(config.guidebookPath, config.guidebookBase64),
+});
+
+const app = createApp({ config, handler, reviewHandler, sms, store });
+
+let reviewStartupTimer: NodeJS.Timeout | undefined;
+let reviewPollTimer: NodeJS.Timeout | undefined;
+
+async function runReviewSync(): Promise<void> {
+  if (!config.repull.apiKey || !config.gemini.apiKey) return;
+  try {
+    const res = await reviewHandler.syncPendingReviews();
+    if (res.created.length > 0) {
+      console.log(
+        `[Alfred] Review sync checked ${res.checked} review(s), sent ${res.created.length} new approval alert(s).`,
+      );
+    }
+  } catch (err) {
+    console.warn('[Alfred] Periodic review sync failed:', err instanceof Error ? err.message : err);
+  }
+}
 
 const server = app.listen(config.port, () => {
   const channels = [
@@ -62,10 +89,21 @@ const server = app.listen(config.port, () => {
       '[Alfred] WARNING: ALLOW_UNSIGNED_WEBHOOKS=true — disable this before deploying to production.',
     );
   }
+
+  if (config.reviewPollIntervalMinutes > 0 && config.repull.apiKey && config.gemini.apiKey) {
+    const intervalMs = config.reviewPollIntervalMinutes * 60 * 1000;
+    console.log(
+      `[Alfred] Review sync enabled (checking every ${config.reviewPollIntervalMinutes} min)`,
+    );
+    reviewStartupTimer = setTimeout(() => void runReviewSync(), 15_000);
+    reviewPollTimer = setInterval(() => void runReviewSync(), intervalMs);
+  }
 });
 
 function shutdown(signal: string): void {
   console.log(`[Alfred] Received ${signal}, shutting down cleanly...`);
+  if (reviewStartupTimer) clearTimeout(reviewStartupTimer);
+  if (reviewPollTimer) clearInterval(reviewPollTimer);
   server.close(() => process.exit(0));
 }
 

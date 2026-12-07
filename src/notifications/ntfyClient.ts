@@ -1,4 +1,9 @@
-import type { AlfredMode, EscalationCategory, PendingApproval } from '../types.js';
+import type {
+  AlfredMode,
+  EscalationCategory,
+  PendingApproval,
+  PendingReviewApproval,
+} from '../types.js';
 import { signActionToken } from './actionToken.js';
 import type { AlertPriority, HostNotifier } from './notifier.js';
 
@@ -132,6 +137,90 @@ export class NtfyNotifier implements HostNotifier {
 
   async notifyEscalation(approval: PendingApproval, mode: AlfredMode): Promise<void> {
     const payload = this.buildEscalationPayload(approval, mode);
+    await this.publish(payload);
+  }
+
+  buildReviewPayload(approval: PendingReviewApproval): NtfyJsonPayload {
+    const isGuestReview = approval.kind === 'guest_review';
+    const isLowGuestRating =
+      !isGuestReview && typeof approval.guestRating === 'number' && approval.guestRating <= 3;
+
+    const priority: 3 | 4 = isLowGuestRating ? 4 : 3;
+    const title = isGuestReview
+      ? `Alfred Review #R${approval.id} — Rate ${approval.guestName}`
+      : `Alfred Review Reply #R${approval.id} — ${approval.guestName}${approval.guestRating ? ` (${approval.guestRating}★)` : ''}`;
+
+    const messageLines = isGuestReview
+      ? [
+          approval.listingName ? `Listing: ${approval.listingName}` : null,
+          `Default: 5★ (Clean ${approval.cleanlinessRating} / Comm ${approval.communicationRating} / Rules ${approval.houseRulesRating} · Recommend: ${approval.isRevieweeRecommended ? 'Yes' : 'No'})`,
+          approval.expiresAt ? `Review window closes: ${approval.expiresAt.slice(0, 10)}` : null,
+          '',
+          `Draft review: "${truncate(approval.draftText, 480)}"`,
+          approval.privateFeedback
+            ? `Private note: "${truncate(approval.privateFeedback, 160)}"`
+            : null,
+        ].filter((line): line is string => line !== null)
+      : [
+          approval.listingName ? `Listing: ${approval.listingName}` : null,
+          approval.guestReviewText
+            ? `Guest wrote (${approval.guestRating ?? '?'}★): "${truncate(approval.guestReviewText, 280)}"`
+            : null,
+          approval.guestPrivateFeedback
+            ? `Private note to you: "${truncate(approval.guestPrivateFeedback, 180)}"`
+            : null,
+          '',
+          `Draft public reply: "${truncate(approval.draftText, 420)}"`,
+        ].filter((line): line is string => line !== null);
+
+    const payload: NtfyJsonPayload = {
+      topic: this.cfg.topic,
+      title,
+      message: messageLines.join('\n'),
+      priority,
+      tags: isGuestReview ? ['star', 'house'] : isLowGuestRating ? ['warning', 'star'] : ['speech_balloon', 'star'],
+    };
+
+    if (this.cfg.publicBaseUrl && this.cfg.actionSecret) {
+      const base = this.cfg.publicBaseUrl.replace(/\/+$/, '');
+      const approveToken = signActionToken(approval.id, 'review_approve', this.cfg.actionSecret);
+      const editToken = signActionToken(approval.id, 'review_edit', this.cfg.actionSecret);
+      const skipToken = signActionToken(approval.id, 'review_skip', this.cfg.actionSecret);
+
+      const approveUrl = `${base}/actions/reviews/${encodeURIComponent(approval.id)}/approve?token=${encodeURIComponent(approveToken)}`;
+      const editUrl = `${base}/actions/reviews/${encodeURIComponent(approval.id)}/edit?token=${encodeURIComponent(editToken)}`;
+      const skipUrl = `${base}/actions/reviews/${encodeURIComponent(approval.id)}/skip?token=${encodeURIComponent(skipToken)}`;
+
+      payload.click = editUrl;
+      payload.actions = [
+        {
+          action: 'http',
+          label: isGuestReview ? 'Post 5★ Review' : 'Post Public Reply',
+          url: approveUrl,
+          method: 'POST',
+          clear: true,
+        },
+        {
+          action: 'view',
+          label: isGuestReview ? 'Edit Review & Stars' : 'Edit Reply',
+          url: editUrl,
+          clear: false,
+        },
+        {
+          action: 'http',
+          label: 'Skip',
+          url: skipUrl,
+          method: 'POST',
+          clear: true,
+        },
+      ];
+    }
+
+    return payload;
+  }
+
+  async notifyReviewApproval(approval: PendingReviewApproval): Promise<void> {
+    const payload = this.buildReviewPayload(approval);
     await this.publish(payload);
   }
 

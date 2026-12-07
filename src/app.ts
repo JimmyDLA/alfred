@@ -1,9 +1,10 @@
 import express, { type Express, type Request, type Response } from 'express';
 import type { AppConfig } from './config.js';
 import { signActionToken, verifyActionToken } from './notifications/actionToken.js';
-import { renderEditApprovalPage } from './notifications/editPage.js';
+import { renderEditApprovalPage, renderEditReviewPage } from './notifications/editPage.js';
 import { parseRepullWebhook, verifyRepullSignature } from './repull/webhook.js';
 import type { MessageHandler } from './services/messageHandler.js';
+import type { ReviewHandler } from './services/reviewHandler.js';
 import { buildTwimlReply, type TwilioSmsNotifier } from './sms/twilioClient.js';
 import type { StateStore } from './store/stateStore.js';
 import type { AlfredMode } from './types.js';
@@ -11,6 +12,7 @@ import type { AlfredMode } from './types.js';
 export interface CreateAppDeps {
   config: AppConfig;
   handler: MessageHandler;
+  reviewHandler?: ReviewHandler;
   sms?: TwilioSmsNotifier;
   store: StateStore;
 }
@@ -21,7 +23,7 @@ function queryToken(req: Request): string | undefined {
 }
 
 export function createApp(deps: CreateAppDeps): Express {
-  const { config, handler, sms, store } = deps;
+  const { config, handler, reviewHandler, sms, store } = deps;
   const app = express();
 
   app.get('/health', (_req: Request, res: Response) => {
@@ -30,6 +32,7 @@ export function createApp(deps: CreateAppDeps): Express {
       status: 'ok',
       mode: handler.getCurrentMode(),
       pendingApprovals: store.listPendingApprovals().length,
+      pendingReviewApprovals: store.listPendingReviewApprovals().length,
       ntfyEnabled: config.ntfy.enabled,
       smsEnabled: config.twilio.enabled,
     });
@@ -67,6 +70,11 @@ export function createApp(deps: CreateAppDeps): Express {
 
       try {
         const envelope = parseRepullWebhook(rawBody);
+        if (envelope.event === 'review.created' && reviewHandler) {
+          const reviewResult = await reviewHandler.handleReviewCreatedWebhook(envelope);
+          res.status(200).json({ ok: true, outcome: reviewResult.outcome });
+          return;
+        }
         const result = await handler.handleRepullEvent(envelope);
         res.status(200).json({ ok: true, outcome: result.outcome });
       } catch (err) {
@@ -238,6 +246,155 @@ export function createApp(deps: CreateAppDeps): Express {
       res.json({ ok: true, mode: handler.getCurrentMode() });
     },
   );
+
+  // --- ntfy Review Action Routes (Approve / Skip / Edit Guest Reviews & Public Replies) ---
+  if (reviewHandler) {
+    app.post('/actions/reviews/:id/approve', async (req: Request, res: Response) => {
+      const id = String(req.params.id ?? '');
+      if (!verifyActionToken(id, 'review_approve', queryToken(req), config.actionSigningSecret)) {
+        res.status(401).json({ error: 'Invalid or missing action token' });
+        return;
+      }
+
+      try {
+        const result = await reviewHandler.approveReviewById(id, true);
+        res.status(result.ok ? 200 : 400).json(result);
+      } catch (err) {
+        console.error(`[Alfred] Error publishing review #R${id}:`, err);
+        res.status(500).json({ error: 'Failed to publish review via Repull' });
+      }
+    });
+
+    app.post('/actions/reviews/:id/skip', async (req: Request, res: Response) => {
+      const id = String(req.params.id ?? '');
+      if (!verifyActionToken(id, 'review_skip', queryToken(req), config.actionSigningSecret)) {
+        res.status(401).send('Invalid or missing action token');
+        return;
+      }
+
+      try {
+        const result = await reviewHandler.skipReviewById(id, true);
+        if (req.accepts('html') && !req.is('application/json') && result.approval) {
+          const editToken = signActionToken(id, 'review_edit', config.actionSigningSecret);
+          const skipToken = signActionToken(id, 'review_skip', config.actionSigningSecret);
+          res.type('html').status(200).send(
+            renderEditReviewPage({
+              approval: result.approval,
+              editToken,
+              skipToken,
+              statusBanner: result.message,
+            }),
+          );
+          return;
+        }
+        res.status(result.ok ? 200 : 400).json(result);
+      } catch (err) {
+        console.error(`[Alfred] Error skipping review #R${id}:`, err);
+        res.status(500).json({ error: 'Failed to skip review' });
+      }
+    });
+
+    app.get('/actions/reviews/:id/edit', (req: Request, res: Response) => {
+      const id = String(req.params.id ?? '');
+      const token = queryToken(req);
+      if (!verifyActionToken(id, 'review_edit', token, config.actionSigningSecret)) {
+        res.status(401).send('Invalid or missing action token.');
+        return;
+      }
+
+      const approval = store.getReviewApproval(id);
+      if (!approval) {
+        res.status(404).send(`Review approval #R${id} not found.`);
+        return;
+      }
+
+      const skipToken = signActionToken(id, 'review_skip', config.actionSigningSecret);
+      res.type('html').send(
+        renderEditReviewPage({
+          approval,
+          editToken: token!,
+          skipToken,
+        }),
+      );
+    });
+
+    app.post(
+      '/actions/reviews/:id/edit',
+      express.urlencoded({ extended: false }),
+      async (req: Request, res: Response) => {
+        const id = String(req.params.id ?? '');
+        const token = queryToken(req);
+        if (!verifyActionToken(id, 'review_edit', token, config.actionSigningSecret)) {
+          res.status(401).send('Invalid or missing action token.');
+          return;
+        }
+
+        const body = (req.body ?? {}) as Record<string, string | undefined>;
+        const publicReview = String(body.publicReview ?? '');
+        const privateFeedback = String(body.privateFeedback ?? '');
+        const cleanliness = Number(body.cleanliness ?? 5);
+        const communication = Number(body.communication ?? 5);
+        const houseRules = Number(body.houseRules ?? 5);
+        const recommended = String(body.recommended ?? 'true').toLowerCase() !== 'false';
+        const skipToken = signActionToken(id, 'review_skip', config.actionSigningSecret);
+
+        try {
+          const result = await reviewHandler.editAndSubmitReviewById(
+            id,
+            {
+              publicReview,
+              privateFeedback: privateFeedback || undefined,
+              cleanlinessRating: cleanliness,
+              communicationRating: communication,
+              houseRulesRating: houseRules,
+              isRevieweeRecommended: recommended,
+            },
+            true,
+          );
+          if (!result.approval) {
+            res.status(404).send(result.message);
+            return;
+          }
+          res.type('html').status(result.ok ? 200 : 400).send(
+            renderEditReviewPage({
+              approval: result.approval,
+              editToken: token!,
+              skipToken,
+              draftOverride: publicReview,
+              privateFeedbackOverride: privateFeedback,
+              cleanlinessOverride: cleanliness,
+              communicationOverride: communication,
+              houseRulesOverride: houseRules,
+              recommendedOverride: recommended,
+              errorMessage: result.ok ? undefined : result.message,
+              statusBanner: result.ok ? result.message : undefined,
+            }),
+          );
+        } catch (err) {
+          console.error(`[Alfred] Error publishing edited review #R${id}:`, err);
+          const approval = store.getReviewApproval(id);
+          if (!approval) {
+            res.status(500).send('Failed to publish review.');
+            return;
+          }
+          res.type('html').status(500).send(
+            renderEditReviewPage({
+              approval,
+              editToken: token!,
+              skipToken,
+              draftOverride: publicReview,
+              privateFeedbackOverride: privateFeedback,
+              cleanlinessOverride: cleanliness,
+              communicationOverride: communication,
+              houseRulesOverride: houseRules,
+              recommendedOverride: recommended,
+              errorMessage: 'Failed to publish review via Repull. Check server logs.',
+            }),
+          );
+        }
+      },
+    );
+  }
 
   // Optional Twilio inbound SMS webhook (active if Twilio is configured)
   if (sms) {

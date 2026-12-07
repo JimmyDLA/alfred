@@ -74,3 +74,53 @@ export interface PendingApproval {
   createdAt: string;
   status: 'pending' | 'sent' | 'skipped';
 }
+
+export interface RepullReview {
+  id: string;
+  platform?: string;
+  listingId?: string;
+  listingName?: string;
+  reservationId?: string;
+  guestName?: string;
+  reviewerRole: 'host' | 'guest';
+  rating?: number | null;
+  publicReview?: string | null;
+  privateFeedback?: string | null;
+  isRevieweeRecommended?: boolean | null;
+  hasResponse: boolean;
+  submittedAt?: string | null;
+  expiresAt?: string | null;
+  hidden?: boolean;
+}
+
+export interface GuestReviewSubmission {
+  publicReview: string;
+  cleanlinessRating: number;
+  communicationRating: number;
+  houseRulesRating: number;
+  isRevieweeRecommended: boolean;
+  privateFeedback?: string;
+}
+
+export type ReviewApprovalKind = 'guest_review' | 'review_reply';
+
+export interface PendingReviewApproval {
+  id: string;
+  kind: ReviewApprovalKind;
+  reviewId: string;
+  reservationId?: string;
+  guestName: string;
+  listingName?: string;
+  guestReviewText?: string;
+  guestRating?: number | null;
+  guestPrivateFeedback?: string;
+  draftText: string;
+  privateFeedback?: string;
+  cleanlinessRating: number;
+  communicationRating: number;
+  houseRulesRating: number;
+  isRevieweeRecommended: boolean;
+  expiresAt?: string | null;
+  createdAt: string;
+  status: 'pending' | 'submitted' | 'skipped';
+}

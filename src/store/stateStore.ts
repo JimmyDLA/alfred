@@ -1,13 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AlfredMode, EscalationCategory, PendingApproval } from '../types.js';
+import type {
+  AlfredMode,
+  EscalationCategory,
+  PendingApproval,
+  PendingReviewApproval,
+  ReviewApprovalKind,
+} from '../types.js';
 
 interface PersistedState {
   modeOverride?: AlfredMode;
   nextApprovalNumber: number;
+  nextReviewApprovalNumber: number;
   processedEventIds: string[];
   processedMessageIds: string[];
+  processedReviewKeys: string[];
   approvals: Record<string, PendingApproval>;
+  reviewApprovals: Record<string, PendingReviewApproval>;
 }
 
 const MAX_TRACKED_IDS = 2000;
@@ -29,13 +38,18 @@ export class StateStore {
         return {
           modeOverride: parsed.modeOverride,
           nextApprovalNumber: parsed.nextApprovalNumber ?? 1,
+          nextReviewApprovalNumber: parsed.nextReviewApprovalNumber ?? 1,
           processedEventIds: Array.isArray(parsed.processedEventIds)
             ? parsed.processedEventIds
             : [],
           processedMessageIds: Array.isArray(parsed.processedMessageIds)
             ? parsed.processedMessageIds
             : [],
+          processedReviewKeys: Array.isArray(parsed.processedReviewKeys)
+            ? parsed.processedReviewKeys
+            : [],
           approvals: parsed.approvals ?? {},
+          reviewApprovals: parsed.reviewApprovals ?? {},
         };
       } catch (err) {
         console.warn('[Alfred] Failed to read state file, starting fresh:', err);
@@ -44,9 +58,12 @@ export class StateStore {
 
     return {
       nextApprovalNumber: 1,
+      nextReviewApprovalNumber: 1,
       processedEventIds: [],
       processedMessageIds: [],
+      processedReviewKeys: [],
       approvals: {},
+      reviewApprovals: {},
     };
   }
 
@@ -135,6 +152,83 @@ export class StateStore {
   updateApprovalStatus(id: string, status: PendingApproval['status']): PendingApproval | undefined {
     const existing = this.state.approvals[id];
     if (!existing) return undefined;
+    existing.status = status;
+    this.persist();
+    return existing;
+  }
+
+  hasProcessedReview(reviewKey: string): boolean {
+    return this.state.processedReviewKeys.includes(reviewKey);
+  }
+
+  markReviewProcessed(reviewKey: string): void {
+    if (!reviewKey || this.hasProcessedReview(reviewKey)) return;
+    this.state.processedReviewKeys.push(reviewKey);
+    if (this.state.processedReviewKeys.length > MAX_TRACKED_IDS) {
+      this.state.processedReviewKeys = this.state.processedReviewKeys.slice(-MAX_TRACKED_IDS);
+    }
+    this.persist();
+  }
+
+  createReviewApproval(input: {
+    kind: ReviewApprovalKind;
+    reviewId: string;
+    reservationId?: string;
+    guestName: string;
+    listingName?: string;
+    guestReviewText?: string;
+    guestRating?: number | null;
+    guestPrivateFeedback?: string;
+    draftText: string;
+    privateFeedback?: string;
+    cleanlinessRating: number;
+    communicationRating: number;
+    houseRulesRating: number;
+    isRevieweeRecommended: boolean;
+    expiresAt?: string | null;
+  }): PendingReviewApproval {
+    const id = String(this.state.nextReviewApprovalNumber++);
+    const approval: PendingReviewApproval = {
+      id,
+      ...input,
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+    };
+    this.state.reviewApprovals[id] = approval;
+    this.persist();
+    return approval;
+  }
+
+  getReviewApproval(id: string): PendingReviewApproval | undefined {
+    return this.state.reviewApprovals[id];
+  }
+
+  listPendingReviewApprovals(): PendingReviewApproval[] {
+    return Object.values(this.state.reviewApprovals)
+      .filter((a) => a.status === 'pending')
+      .sort((a, b) => Number(b.id) - Number(a.id));
+  }
+
+  updateReviewApprovalStatus(
+    id: string,
+    status: PendingReviewApproval['status'],
+    updates?: Partial<
+      Pick<
+        PendingReviewApproval,
+        | 'draftText'
+        | 'privateFeedback'
+        | 'cleanlinessRating'
+        | 'communicationRating'
+        | 'houseRulesRating'
+        | 'isRevieweeRecommended'
+      >
+    >,
+  ): PendingReviewApproval | undefined {
+    const existing = this.state.reviewApprovals[id];
+    if (!existing) return undefined;
+    if (updates) {
+      Object.assign(existing, updates);
+    }
     existing.status = status;
     this.persist();
     return existing;

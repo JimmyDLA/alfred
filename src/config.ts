@@ -18,6 +18,7 @@ const envSchema = z.object({
   GUIDEBOOK_BASE64: z.string().default(''),
   STATE_FILE_PATH: z.string().default('./data/state.json'),
   HOST_NAME: z.string().default('Your Host'),
+  REVIEW_POLL_INTERVAL_MINUTES: z.coerce.number().int().min(0).default(360),
 
   REPULL_API_KEY: z.string().default(''),
   REPULL_BASE_URL: z.string().url().default('https://api.repull.dev'),
@@ -47,6 +48,7 @@ export interface AppConfig {
   guidebookBase64: string;
   stateFilePath: string;
   hostName: string;
+  reviewPollIntervalMinutes: number;
   actionSigningSecret: string;
   repull: {
     apiKey: string;
@@ -100,6 +102,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     guidebookBase64: parsed.GUIDEBOOK_BASE64,
     stateFilePath: parsed.STATE_FILE_PATH,
     hostName: parsed.HOST_NAME,
+    reviewPollIntervalMinutes: parsed.REVIEW_POLL_INTERVAL_MINUTES,
     actionSigningSecret,
     repull: {
       apiKey: parsed.REPULL_API_KEY,

@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 
-export type ApprovalAction = 'approve' | 'skip' | 'edit' | 'mode';
+export type ApprovalAction =
+  | 'approve'
+  | 'skip'
+  | 'edit'
+  | 'mode'
+  | 'review_approve'
+  | 'review_skip'
+  | 'review_edit';
 
 /**
  * Signs an HMAC-SHA256 token binding an approval ID and action type.

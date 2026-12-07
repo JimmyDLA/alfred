@@ -1,4 +1,10 @@
-import type { RepullConversation, RepullMessage, RepullReservation } from '../types.js';
+import type {
+  GuestReviewSubmission,
+  RepullConversation,
+  RepullMessage,
+  RepullReservation,
+  RepullReview,
+} from '../types.js';
 
 export interface RepullClientOptions {
   apiKey: string;
@@ -30,6 +36,19 @@ export interface RepullApi {
     url: string;
     events: string[];
   }): Promise<{ id?: string; secret?: string; raw: unknown }>;
+  listReviews?(options?: {
+    reviewerRole?: 'host' | 'guest';
+    limit?: number;
+  }): Promise<RepullReview[]>;
+  getReview?(reviewId: string): Promise<RepullReview | null>;
+  submitGuestReview?(
+    reviewId: string,
+    input: GuestReviewSubmission,
+  ): Promise<{ status: number; raw: unknown }>;
+  replyToReview?(
+    reviewId: string,
+    message: string,
+  ): Promise<{ status: number; raw: unknown }>;
 }
 
 function asString(value: unknown): string | undefined {
@@ -314,4 +333,138 @@ export class RepullClient implements RepullApi {
       raw: data,
     };
   }
+
+  async listReviews(options?: {
+    reviewerRole?: 'host' | 'guest';
+    limit?: number;
+  }): Promise<RepullReview[]> {
+    const params = new URLSearchParams();
+    if (options?.reviewerRole) params.set('reviewerRole', options.reviewerRole);
+    params.set('limit', String(options?.limit ?? 15));
+
+    const { data } = await this.request<Record<string, unknown>>(
+      'GET',
+      `/v1/reviews?${params.toString()}`,
+    );
+
+    const items = Array.isArray(data.data)
+      ? data.data
+      : Array.isArray(data.reviews)
+        ? data.reviews
+        : Array.isArray(data)
+          ? data
+          : [];
+
+    return items
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => normalizeReview(item));
+  }
+
+  async getReview(reviewId: string): Promise<RepullReview | null> {
+    try {
+      const { data } = await this.request<Record<string, unknown>>(
+        'GET',
+        `/v1/reviews/${encodeURIComponent(reviewId)}`,
+      );
+      const record = (data.data as Record<string, unknown> | undefined) ?? data;
+      return normalizeReview(record, reviewId);
+    } catch (err) {
+      console.warn(`[Repull] Could not fetch review ${reviewId}:`, err);
+      return null;
+    }
+  }
+
+  async submitGuestReview(
+    reviewId: string,
+    input: GuestReviewSubmission,
+  ): Promise<{ status: number; raw: unknown }> {
+    const overall = Math.max(
+      1,
+      Math.min(
+        5,
+        Math.round(
+          (input.cleanlinessRating + input.communicationRating + input.houseRulesRating) / 3,
+        ),
+      ),
+    );
+    const body: Record<string, unknown> = {
+      publicReview: input.publicReview.trim(),
+      rating: overall,
+      categoryRatings: [
+        { category: 'cleanliness', rating: clampStar(input.cleanlinessRating) },
+        { category: 'communication', rating: clampStar(input.communicationRating) },
+        { category: 'respect_house_rules', rating: clampStar(input.houseRulesRating) },
+      ],
+      isRevieweeRecommended: input.isRevieweeRecommended,
+    };
+    if (input.privateFeedback?.trim()) {
+      body.privateFeedback = input.privateFeedback.trim();
+    }
+
+    const { status, data } = await this.request<unknown>(
+      'POST',
+      `/v1/reviews/${encodeURIComponent(reviewId)}/guest-review`,
+      body,
+    );
+    return { status, raw: data };
+  }
+
+  async replyToReview(
+    reviewId: string,
+    message: string,
+  ): Promise<{ status: number; raw: unknown }> {
+    const { status, data } = await this.request<unknown>(
+      'POST',
+      `/v1/reviews/${encodeURIComponent(reviewId)}/reply`,
+      { message: message.trim() },
+    );
+    return { status, raw: data };
+  }
+}
+
+function clampStar(n: number): number {
+  if (!Number.isFinite(n)) return 5;
+  return Math.max(1, Math.min(5, Math.round(n)));
+}
+
+export function normalizeReview(
+  raw: Record<string, unknown>,
+  fallbackId?: string,
+): RepullReview {
+  const roleRaw = (asString(raw.reviewerRole) ?? 'guest').toLowerCase();
+  const reviewerRole: 'host' | 'guest' = roleRaw === 'host' ? 'host' : 'guest';
+  const ratingVal =
+    typeof raw.rating === 'number'
+      ? raw.rating
+      : typeof raw.overallRating === 'number'
+        ? raw.overallRating
+        : null;
+  const hasResponse = Boolean(
+    raw.responded === true ||
+      (raw.response && typeof raw.response === 'object') ||
+      (typeof raw.response === 'string' && raw.response.trim().length > 0),
+  );
+
+  return {
+    id: asId(raw.id) ?? fallbackId ?? '',
+    platform: asString(raw.platform) ?? asString(raw.channel),
+    listingId: asId(raw.listingId),
+    listingName: asString(raw.listingName),
+    reservationId: asId(raw.reservationId),
+    guestName: asString(raw.guestName),
+    reviewerRole,
+    rating: ratingVal,
+    publicReview: typeof raw.publicReview === 'string' ? raw.publicReview : null,
+    privateFeedback: typeof raw.privateFeedback === 'string' ? raw.privateFeedback : null,
+    isRevieweeRecommended:
+      typeof raw.isRevieweeRecommended === 'boolean'
+        ? raw.isRevieweeRecommended
+        : typeof raw.recommended === 'boolean'
+          ? raw.recommended
+          : null,
+    hasResponse,
+    submittedAt: asString(raw.submittedAt) ?? null,
+    expiresAt: asString(raw.expiresAt) ?? asString(raw.respondByAt) ?? null,
+    hidden: typeof raw.hidden === 'boolean' ? raw.hidden : undefined,
+  };
 }
