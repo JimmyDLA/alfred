@@ -9,6 +9,7 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "typecheck": "tsc --noEmit",
+    "base": "base64 -i config/guidebook.md | tr -d '\\n' | pbcopy",
     "test": "vitest run",
     "test:watch": "vitest",
     "ntfy:test": "tsx src/scripts/testNtfy.ts",
