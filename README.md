@@ -2,24 +2,84 @@
 
 **Alfred** is a calm, 24/7 AI guest-messaging butler for Airbnb hosts—built with **Node.js + TypeScript**, powered by:
 
-* **[Repull](https://repull.dev)** — official Airbnb API bridge (webhooks + messaging API; free tier covers up to 3 listings)
-* **Google Gemini (`@google/genai`)** — classifies guest messages against your property guidebook and drafts warm, accurate replies
+* **[Repull](https://repull.dev)** — official Airbnb API bridge (webhooks + messaging & reviews API; free tier covers up to 3 listings)
+* **Google Gemini (`@google/genai`, `gemini-3.5-flash-lite`)** — classifies guest messages against your property guidebook and drafts casual replies, booking welcomes, and reviews in your voice
+* **[Railway](https://railway.com)** — always-on Docker host with a persistent volume (`/app/data`) and `GUIDEBOOK_BASE64` support
 * **[ntfy](https://ntfy.sh)** — free, instant phone push notifications with **1-tap `Approve & Send`, `Edit Reply`, and `Skip` buttons** (optional Twilio SMS is also still supported)
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Airbnb["Airbnb
+Guest Messages, Bookings & Reviews"]
+    Repull["Repull
+Airbnb API Bridge & Webhooks"]
+
+    subgraph Railway["Railway — Always-On Docker Host"]
+        direction TB
+        Alfred["Alfred
+Express + TypeScript Butler"]
+        Guidebook["Guidebook
+House Rules & Tone"]
+        State[("Persistent Volume
+/app/data/state.json")]
+    end
+
+    Gemini["Google Gemini
+gemini-3.5-flash-lite"]
+    Ntfy["ntfy
+Push Notifications"]
+    Host["Your Phone
+Approve / Edit / Skip"]
+
+    Airbnb <-->|"Syncs inbox & reviews"| Repull
+    Repull -->|"1. Signed webhook"| Alfred
+    Alfred <-->|"House facts & voice"| Guidebook
+    Alfred <-->|"Approvals & dedupe"| State
+    Alfred <-->|"2. Classify & draft"| Gemini
+    Alfred -.->|"3a. Auto-reply (Hybrid)"| Repull
+    Alfred -->|"3b. Escalations, Copilot & Reviews"| Ntfy
+    Ntfy -->|"4. Push alert"| Host
+    Host -->|"5. 1-tap Approve / Edit"| Alfred
+    Alfred -->|"6. Send reply or review"| Repull
+
+    classDef airbnb fill:#FFF1F2,stroke:#FF385C,stroke-width:2px,color:#881337
+    classDef repull fill:#EEF2FF,stroke:#4F46E5,stroke-width:2px,color:#1E1B4B
+    classDef alfred fill:#0F172A,stroke:#38BDF8,stroke-width:2.5px,color:#FFFFFF
+    classDef storage fill:#F0F9FF,stroke:#0284C7,stroke-width:1.5px,color:#0C4A6E
+    classDef gemini fill:#EFF6FF,stroke:#2563EB,stroke-width:2px,color:#1E3A8A
+    classDef ntfy fill:#F0FDFA,stroke:#0D9488,stroke-width:2px,color:#115E59
+    classDef host fill:#FFFBEB,stroke:#D97706,stroke-width:2px,color:#78350F
+
+    class Airbnb airbnb
+    class Repull repull
+    class Alfred alfred
+    class Guidebook,State storage
+    class Gemini gemini
+    class Ntfy ntfy
+    class Host host
+    style Railway fill:#F5F3FF,stroke:#7C3AED,stroke-width:2px,stroke-dasharray:5 5,color:#4C1D95
+```
 
 ---
 
 ## How Hybrid Mode Works
 
-1. A guest sends a message on Airbnb.
-2. Repull pushes a signed `conversation.updated` webhook to Alfred (`POST /webhooks/repull`).
-3. Alfred verifies the `X-Repull-Signature` HMAC-SHA256 header, ignores outbound host messages, and loads the thread + reservation details + your `config/guidebook.md`.
-4. Gemini evaluates the message with structured JSON output and strict guardrails:
-   * **Routine guidebook question** (Wi-Fi, parking, check-in steps, appliances, local tips) with confidence ≥ `0.85` and no Airbnb policy violations → **auto-replies on Airbnb** via Repull.
-   * **Sensitive or uncertain request** (refunds/discounts, booking changes, early check-in/late checkout, maintenance/emergencies, complaints, policy exceptions, missing info, or anything containing URLs/phone numbers/emails) → **sends a push notification to your phone via ntfy** with urgency-matched sound and a suggested draft.
+1. A guest sends a message, completes a booking, or enters a review window on Airbnb.
+2. Repull pushes a signed webhook (`reservation.message.received`, `reservation.created`, `review.created`, etc.) to Alfred on Railway (`POST /webhooks/repull`).
+3. Alfred verifies the `X-Repull-Signature` HMAC-SHA256 header, ignores outbound host messages, and loads the thread + reservation details + your guidebook (`config/guidebook.md` or `GUIDEBOOK_BASE64`).
+4. Gemini evaluates the message with structured JSON output and strict guardrails (including Airbnb's no-URL/phone/email rule and pre-booking privacy protection so exact address, lockbox code, and Wi-Fi password are never shared before confirmation):
+   * **Routine guidebook question** (Wi-Fi for confirmed guests, parking, check-in steps, appliances, local tips) with confidence ≥ `0.85` → **auto-replies on Airbnb** via Repull in **Hybrid** mode.
+   * **Sensitive or uncertain request** (refunds/discounts, booking changes, early check-in/late checkout, maintenance/emergencies, complaints, policy exceptions, missing info) or **Copilot mode** → **sends a push notification to your phone via ntfy** with urgency-matched sound and a suggested draft.
+   * **New confirmed booking** → sends (Hybrid) or drafts (Copilot) your personalized post-booking welcome message.
+   * **Guest reviews & public replies** → always drafts for 1-tap approval on your phone before publishing to Airbnb.
 5. Right from the ntfy alert on your phone:
-   * Tap **Approve & Send** — sends Alfred's drafted reply straight to the guest on Airbnb
-   * Tap **Edit Reply** (or tap the alert) — opens a mobile edit page pre-filled with Alfred's draft so you can tweak it, hit Send, or switch Alfred between **Hybrid** and **Copilot** mode
-   * Tap **Skip** — dismisses it so you can reply directly in the Airbnb app
+   * Tap **Approve & Send** / **Post 5★ Review** — sends Alfred's drafted reply or review straight to Airbnb
+   * Tap **Edit Reply** / **Edit Review & Stars** (or tap the alert) — opens a mobile edit page pre-filled with Alfred's draft so you can tweak text, adjust star ratings, or switch Alfred between **Hybrid** and **Copilot** mode
+   * Tap **Skip** — dismisses it so you can handle it directly in the Airbnb app
 
 ---
 
